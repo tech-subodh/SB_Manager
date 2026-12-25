@@ -1042,6 +1042,25 @@ final View.OnClickListener originalClickListener;
         return false;
     }
 
+    private boolean isNonRootReadOnlyTarget(File file, boolean multi) {
+        if (PrivilegeManager.Files.fileOpsOn(context)) return false;
+        if (!multi) {
+            return file != null
+                    && !(file instanceof SafFile)
+                    && io.github.techsubodh.storage.root.VirtualRootExplorer
+                            .isProtectedReadOnlyPath(file.getAbsolutePath());
+        }
+        for (int bp : selectedPositions) {
+            if (bp > 0 && bp < values.length && values[bp] instanceof File f && !(f instanceof SafFile)) {
+                if (io.github.techsubodh.storage.root.VirtualRootExplorer
+                        .isProtectedReadOnlyPath(f.getAbsolutePath())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean isTargetOnlyFolder(boolean multi, boolean isInZip, File file, ZipEntryInfo entry) {
         if (multi) {
             boolean allFolders = !selectedPositions.isEmpty();
@@ -1886,6 +1905,10 @@ final View.OnClickListener originalClickListener;
                             } else fileOps.copyAsync(item);
                             break;
                         case FileMenuOrder.MOVE:
+                            if (isNonRootReadOnlyTarget(file, multi)) {
+                                feedback(R.string.read_only_root_required);
+                                break;
+                            }
                             if (context.arePanesInSameFolder()) {
                                 feedback(
                                         context.getString(R.string.move) + ": "
@@ -1895,12 +1918,20 @@ final View.OnClickListener originalClickListener;
                             entryDialogs.showMoveDialog(finalPosition, file, entry, multi);
                             break;
                         case FileMenuOrder.RENAME:
+                            if (isNonRootReadOnlyTarget(file, multi)) {
+                                feedback(R.string.read_only_root_required);
+                                break;
+                            }
                             entryDialogs.showRenameDialog(finalPosition, file, entry, fileName, multi);
                             break;
                         case FileMenuOrder.TOOLS:
                             showFileTools(s);
                             break;
                         case FileMenuOrder.DELETE:
+                            if (isNonRootReadOnlyTarget(file, multi)) {
+                                feedback(R.string.read_only_root_required);
+                                break;
+                            }
                             entryDialogs.showDeleteDialog(finalPosition, file, entry, multi);
                             break;
                         case FileMenuOrder.HIDE:

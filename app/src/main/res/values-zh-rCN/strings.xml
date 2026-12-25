@@ -2000,8 +2000,12 @@
     <string name="installer_source_shell">Shell（需要 root/Shizuku，适用于 HyperOS/MIUI）</string>
     <string name="instructions_query">指令查询</string>
     <string name="integer">整数</string>
+    <string name="local_section">本地</string>
     <string name="root_directory">根目录</string>
+    <string name="storage_directory">存储目录</string>
     <string name="internal_storage">内部存储</string>
+    <string name="storage_used_available">已用 %1$s，可用 %2$s</string>
+    <string name="read_only_root_required">只读目录。请授予 Root 或 Shizuku 权限以修改或删除此处的文件。</string>
     <string name="invalid_file_path">无效文件路径</string>
     <string name="invalid_filename">文件名无效</string>
     <string name="invalid_hex_color">无效的十六进制颜色</string>

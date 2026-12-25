@@ -3087,6 +3087,21 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             }
         }
 
+        // 4b. Non-root MT Manager-style virtual browsing for "/", "/data", and "/data/app/...".
+        if (!restrictedAppData && (files == null || files.length == 0)) {
+            if (io.github.techsubodh.storage.root.VirtualRootExplorer.isRootPath(folderPath)) {
+                File[] virtualRoot = io.github.techsubodh.storage.root.VirtualRootExplorer.listVirtualRoot();
+                if (virtualRoot.length > 0) return filterNotHidden(virtualRoot);
+            } else if (io.github.techsubodh.storage.root.VirtualRootExplorer.isDataRoot(folderPath)) {
+                File[] virtualData = io.github.techsubodh.storage.root.VirtualRootExplorer.listVirtualDataRoot(this);
+                if (virtualData.length > 0) return filterNotHidden(virtualData);
+            } else if (io.github.techsubodh.storage.root.VirtualRootExplorer.isDataAppPath(folderPath)) {
+                File[] virtualDataApp = io.github.techsubodh.storage.root.VirtualRootExplorer
+                        .listVirtualDataApp(this, folder);
+                if (virtualDataApp != null) return filterNotHidden(virtualDataApp);
+            }
+        }
+
         // 3. On Android 11+, check an already-persisted SAF tree URI for Android/data or Android/obb
         // before falling back to direct File.listFiles() or installed-app listing.
         if (files == null && restrictedAppData
@@ -4833,6 +4848,13 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
     }
 
     private void createLocalEntry(File parent, String name, boolean directory, boolean pane1) {
+        if (parent != null && !(parent instanceof SafFile)
+                && !PrivilegeManager.Files.fileOpsOn(this)
+                && io.github.techsubodh.storage.root.VirtualRootExplorer
+                        .isProtectedReadOnlyPath(parent.getAbsolutePath())) {
+            MpFeedback.show(this, getString(R.string.read_only_root_required), findViewById(R.id.bottomBar));
+            return;
+        }
         File target = new File(parent, name);
         io.github.techsubodh.ui.common.util.DeadManWarningDialog.confirmFileOp(this,
                 io.github.techsubodh.privilege.api.DeadManProtectionManager.OperationType.WRITE_OR_MODIFY,

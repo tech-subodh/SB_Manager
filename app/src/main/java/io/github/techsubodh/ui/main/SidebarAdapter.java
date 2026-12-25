@@ -338,7 +338,7 @@ public class SidebarAdapter extends RecyclerView.Adapter<SidebarAdapter.ViewHold
     }
 
     private String sectionTitle(String section) {
-        if ("storage".equals(section)) return context.getString(R.string.storage);
+        if ("storage".equals(section)) return context.getString(R.string.local_section);
         if ("bookmarks".equals(section)) return context.getString(R.string.bookmarks);
         if ("plugins".equals(section)) return context.getString(R.string.tools_hub_advanced_plugins);
         if (section.startsWith(BOOKMARK_GROUP_PREFIX)) return section.substring(BOOKMARK_GROUP_PREFIX.length());
@@ -918,7 +918,7 @@ public class SidebarAdapter extends RecyclerView.Adapter<SidebarAdapter.ViewHold
             holder.storageUsedPercent.setText(context.getString(R.string.usedpt, info.usedPercent()));
             if (known) {
                 holder.storageFreeSpace.setVisibility(View.VISIBLE);
-                holder.storageFreeSpace.setText(context.getString(R.string.used,
+                holder.storageFreeSpace.setText(context.getString(R.string.storage_used_available,
                         FileSize.getHumanReadableFileSize(info.usedBytes), FileSize.getHumanReadableFileSize(info.freeBytes)));
             } else {
                 if (info.freeBytes >= 0) {

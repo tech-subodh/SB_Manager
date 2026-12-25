@@ -754,7 +754,9 @@ public class FileIconLoader {
         }
         boolean inSystemDir = path != null && !isUserStorage(path) && !(file instanceof SafFile);
         OsEntryMeta osMeta = path != null ? osMetaCache.get(path) : null;
-        if (osMeta != null && symlinkArrowView != null) {
+        if (file instanceof io.github.techsubodh.storage.root.VirtualEntryFile vf && symlinkArrowView != null) {
+            symlinkArrowView.setVisibility(vf.isSymlink() ? View.VISIBLE : View.GONE);
+        } else if (osMeta != null && symlinkArrowView != null) {
             symlinkArrowView.setVisibility(osMeta.isSymlink ? View.VISIBLE : View.GONE);
         }
         long[] meta = metaOf(file);
@@ -762,14 +764,23 @@ public class FileIconLoader {
             fileIconView.setImageDrawable(cachedFolderIcon);
             bindPackageFolderIcon(file, fileIconView);
             showFolderDate(file, fileDateView, meta);
-            if (symlinkArrowView != null && osMeta == null && path != null && !(file instanceof SafFile)) {
+            if (symlinkArrowView != null && osMeta == null && path != null
+                    && !(file instanceof SafFile)
+                    && !(file instanceof io.github.techsubodh.storage.root.VirtualEntryFile)) {
                 bindOsMetaAsync(file, path, fileDateView, symlinkArrowView, true, false);
             }
         } else {
             pendingFolderRows.remove(fileDateView);
             long len = meta[1];
             long mt = meta[2];
-            if (inSystemDir && osMeta != null && osMeta.posix10 != null) {
+            if (file instanceof io.github.techsubodh.storage.root.VirtualEntryFile vf
+                    && vf.getPosixMode() != null) {
+                fileDateView.setTag(null);
+                fileDateView.setVisibility(View.VISIBLE);
+                applyDateTextSize(fileDateView);
+                fileDateView.setText(vf.getPosixMode() + " "
+                        + FilePermissions.formatCompactSize(len));
+            } else if (inSystemDir && osMeta != null && osMeta.posix10 != null) {
                 fileDateView.setTag(null);
                 fileDateView.setVisibility(View.VISIBLE);
                 applyDateTextSize(fileDateView);
@@ -1234,6 +1245,9 @@ public class FileIconLoader {
         try {
             if (file instanceof io.github.techsubodh.storage.saf.PackageFolderFile) {
                 return true;
+            }
+            if (file instanceof io.github.techsubodh.storage.root.VirtualEntryFile vf) {
+                return vf.isDirectory();
             }
             if (file instanceof ShizukuFile || (file instanceof RootFile && ((RootFile) file).hasRootStat()))
                 return file.isDirectory();
@@ -1819,23 +1833,40 @@ public class FileIconLoader {
     private void bindPackageFolderIcon(File file, ImageView fileIconView) {
         if (file == null || fileIconView == null || isInZip) return;
         final String parentPath = resolveListedParentPath(file);
-        if (!io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidAppIconContainerDir(parentPath)) {
+        final boolean inAndroidContainer =
+                io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidAppIconContainerDir(parentPath);
+        final boolean inDataApp =
+                io.github.techsubodh.storage.root.VirtualRootExplorer.isDataAppPath(parentPath);
+        if (!inAndroidContainer && !inDataApp) {
             return;
         }
-        final String pkg = file.getName();
-        if (!io.github.techsubodh.storage.saf.AndroidDataSafManager.isValidPackageName(pkg)) {
-            return;
+        String pkg = null;
+        if (file instanceof io.github.techsubodh.storage.root.VirtualEntryFile vf && vf.getPackageName() != null) {
+            pkg = vf.getPackageName();
+        } else if (inAndroidContainer) {
+            String name = file.getName();
+            if (io.github.techsubodh.storage.saf.AndroidDataSafManager.isValidPackageName(name)) {
+                pkg = name;
+            }
+        } else if (inDataApp) {
+            pkg = io.github.techsubodh.storage.root.VirtualRootExplorer
+                    .resolvePackageNameForPath(null, file.getAbsolutePath());
         }
+        final String knownPkg = pkg;
+        final String pathKey = file.getAbsolutePath();
         final boolean dark = cachedIconDark;
         final int targetPx = Math.max(72, thumbPx);
-        final String cacheKey = "pkg_folder:" + pkg + ":" + targetPx + ":" + (dark ? "d" : "l");
+        final String cacheKey = knownPkg != null
+                ? ("pkg_folder:" + knownPkg + ":" + targetPx + ":" + (dark ? "d" : "l"))
+                : ("pkg_folder_path:" + pathKey + ":" + targetPx + ":" + (dark ? "d" : "l"));
+        if (knownPkg == null && !inDataApp) return;
         final Drawable cached = iconCache.get(cacheKey);
         if (cached != null) {
             fileIconView.setTag(cacheKey);
             fileIconView.setImageDrawable(cached);
             return;
         }
-        final String missKey = "pkg_folder_miss:" + pkg;
+        final String missKey = "pkg_folder_miss:" + (knownPkg != null ? knownPkg : pathKey);
         if ("".equals(pkgNameCache.get(missKey))) {
             return;
         }
@@ -1850,8 +1881,32 @@ public class FileIconLoader {
                 return;
             }
             try {
+                String resolvedPkg = knownPkg;
+                if (resolvedPkg == null && inDataApp) {
+                    resolvedPkg = io.github.techsubodh.storage.root.VirtualRootExplorer
+                            .resolvePackageNameForPath(context, pathKey);
+                }
+                if (resolvedPkg == null || resolvedPkg.isEmpty()) {
+                    pkgNameCache.put(missKey, "");
+                    return;
+                }
+                String resolvedCacheKey = "pkg_folder:" + resolvedPkg + ":" + targetPx + ":" + (dark ? "d" : "l");
+                Drawable pkgHit = iconCache.get(resolvedCacheKey);
+                if (pkgHit != null) {
+                    iconCache.put(cacheKey, pkgHit);
+                    final Drawable hitDrawable = pkgHit;
+                    AppExecutors.runOnUiIfAlive(context, () -> {
+                        ImageView target = viewRef.get();
+                        if (!cancelled && target != null
+                                && iconThemeVersion == themeAtStart
+                                && cacheKey.equals(target.getTag())) {
+                            target.setImageDrawable(hitDrawable);
+                        }
+                    });
+                    return;
+                }
                 Drawable appIcon = io.github.techsubodh.storage.saf.PackageFolderIconCompositor
-                        .loadAppIcon(context, pkg);
+                        .loadAppIcon(context, resolvedPkg);
                 if (appIcon == null) {
                     pkgNameCache.put(missKey, "");
                     return;
@@ -1861,6 +1916,7 @@ public class FileIconLoader {
                         .compose(context.getResources(), baseFolder, appIcon, targetPx, dark);
                 if (composite == null) return;
                 if (iconThemeVersion == themeAtStart) {
+                    iconCache.put(resolvedCacheKey, composite);
                     iconCache.put(cacheKey, composite);
                 }
                 AppExecutors.runOnUiIfAlive(context, () -> {
@@ -1883,10 +1939,21 @@ public class FileIconLoader {
         String effectiveDir = (file instanceof SafFile)
                 ? SafFile.displayPathOf(file.getParentFile())
                 : listedDir;
-        // Folders directly inside Android/data, Android/obb, and Android/media already
-        // display the composited MT Manager-style bottom-right app badge on the main folder icon.
-        if (io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidAppIconContainerDir(effectiveDir)
+        // Folders directly inside Android/data, Android/obb, Android/media, and /data/app
+        // already display the composited MT Manager-style bottom-right app badge on the main folder icon.
+        boolean inDataAppBadgeContainer =
+                io.github.techsubodh.storage.root.VirtualRootExplorer.isDataAppPath(effectiveDir);
+        if ((io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidAppIconContainerDir(effectiveDir)
+                || inDataAppBadgeContainer)
                 && treatAsFolder(file)) {
+            badgeView.setImageDrawable(null);
+            badgeView.setVisibility(View.GONE);
+            badgeView.setTag(null);
+            return;
+        }
+        // Inside /data/app/.../, base.apk displays the real app icon directly and split APKs
+        // keep the clean APK icon without a redundant circular corner badge.
+        if (inDataAppBadgeContainer && name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
             badgeView.setImageDrawable(null);
             badgeView.setVisibility(View.GONE);
             badgeView.setTag(null);
@@ -2357,7 +2424,19 @@ public class FileIconLoader {
             try {
                 Drawable icon = iconCache.get(cacheKey);
                 if (icon == null) {
-                    icon = ApkIconHelper.getApkIcon(context, path);
+                    if (path != null
+                            && io.github.techsubodh.storage.root.VirtualRootExplorer.isInsideDataApp(path)
+                            && path.toLowerCase(Locale.ROOT).endsWith("/base.apk")) {
+                        String pkg = io.github.techsubodh.storage.root.VirtualRootExplorer
+                                .resolvePackageNameForPath(context, path);
+                        if (pkg != null) {
+                            icon = io.github.techsubodh.storage.saf.PackageFolderIconCompositor
+                                    .loadAppIcon(context, pkg);
+                        }
+                    }
+                    if (icon == null) {
+                        icon = ApkIconHelper.getApkIcon(context, path);
+                    }
                     if (icon != null && !cancelled && iconThemeVersion == themeAtStart) {
                         iconCache.put(cacheKey, icon);
                     }

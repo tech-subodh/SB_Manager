@@ -108,7 +108,7 @@ public class StorageUtil {
                         isPrimary = vol.isPrimary();
                     } catch (Exception ignored) {
                     }
-                    if (isPrimary) si.name = ctx.getString(R.string.internal_storage);
+                    if (isPrimary) si.name = ctx.getString(R.string.storage_directory);
                     else {
                         CharSequence desc = null;
                         try {
@@ -123,10 +123,26 @@ public class StorageUtil {
                     list.add(si);
                 }
             }
+            // Guarantee the primary internal storage card is always present right under Root Directory.
+            boolean hasInternal = false;
+            String extPath = Environment.getExternalStorageDirectory().getPath();
+            for (StorageInfo existing : list) {
+                if (extPath.equals(existing.path)) {
+                    hasInternal = true;
+                    break;
+                }
+            }
+            if (!hasInternal) {
+                StorageInfo internal = new StorageInfo();
+                internal.name = ctx.getString(R.string.storage_directory);
+                internal.path = extPath;
+                fillStorageBytes(ctx, internal);
+                list.add(Math.min(1, list.size()), internal);
+            }
         } else {
             // Fallback for older devices (basic)
             StorageInfo internal = new StorageInfo();
-            internal.name = ctx.getString(R.string.internal_storage);
+            internal.name = ctx.getString(R.string.storage_directory);
             internal.path = Environment.getExternalStorageDirectory().getPath();
             StatFs s = new StatFs(internal.path);
             long bs = s.getBlockSizeLong();
