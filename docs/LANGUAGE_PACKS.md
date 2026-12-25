@@ -74,8 +74,8 @@ The app parses them as JSON and never runs code from them.
 
 The app uses these fixed HTTPS URLs in order:
 
-1. `https://raw.githubusercontent.com/AbdurazaaqMohammed/MP-Manager/main/language-packs/<pack>.json`
-2. `https://cdn.jsdelivr.net/gh/AbdurazaaqMohammed/MP-Manager@main/language-packs/<pack>.json`
+1. `https://raw.githubusercontent.com/tech-subodh/SB_Manager/main/language-packs/<pack>.json`
+2. `https://cdn.jsdelivr.net/gh/tech-subodh/SB_Manager@main/language-packs/<pack>.json`
 
 The app stores installed packs in `files/language-packs/<pack>.json`.
 The app writes a temporary file first.

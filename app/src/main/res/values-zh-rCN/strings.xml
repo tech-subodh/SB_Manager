@@ -3,7 +3,7 @@
     <string name="aapt2_decompile_no_resources">此 APK 中没有可反编译的资源</string>
     <string name="about">关于</string>
     <string name="about_by_author">作者 %1$s</string>
-    <string name="about_description">一款免费的双窗格 Material Design Android 文件管理器，专注于 APK，目标是成为 MT Manager 的开源替代品。</string>
+    <string name="about_description">一款免费的双窗格 Material Design Android 文件管理器，专注于 APK，目标是成为 MT Manager 的开源替代品。由 tech-subodh 维护。</string>
     <string name="about_open_source_projects">使用的开源项目</string>
     <string name="about_tap_for_license">点击项目查看其许可证和源码链接</string>
 

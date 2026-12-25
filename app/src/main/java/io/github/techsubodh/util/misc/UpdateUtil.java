@@ -161,7 +161,7 @@ public class UpdateUtil {
                             })
                             .setNegativeButton("Go to GitHub Release", (dialog, which) -> context
                                     .startActivity(new Intent(Intent.ACTION_VIEW).setData(Uri.parse(
-                                            "https://github.com/tech-subodh/SB-Manager/releases/tag/" + release.version))))
+                                            "https://github.com/tech-subodh/SB_Manager/releases/tag/" + release.version))))
                             .setNeutralButton(rss.getString(android.R.string.cancel), null).create();
                     alertDialog.setOnDismissListener(dialog -> prefs.edit()
                             .putString(PREF_LAST_VER_CHECKED, release.version).apply());
@@ -265,7 +265,7 @@ public class UpdateUtil {
 
     @NonNull
     private static HttpURLConnection getHttpURLConnection() throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL("https://api.github.com/repos/tech-subodh/SB-Manager/releases").openConnection();
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://api.github.com/repos/tech-subodh/SB_Manager/releases").openConnection();
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(15_000);
         conn.setReadTimeout(15_000);
