@@ -122,28 +122,33 @@ final class DrawableResolver {
     }
 
     static Float parseNumber(String raw) {
+        return parseNumber(raw, currentMetrics());
+    }
+
+    private static Float parseNumber(String raw, DisplayMetrics dm) {
         if (raw == null) return null;
+        DisplayMetrics safeDm = dm != null ? dm : currentMetrics();
         String s = raw.trim().toLowerCase(Locale.ROOT);
         try {
             Float v;
             if (s.endsWith("dp") || s.endsWith("dip")) {
                 v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
                         Float.parseFloat(s.substring(0, s.length() - (s.endsWith("dip") ? 3 : 2))),
-                        currentMetrics());
+                        safeDm);
             } else if (s.endsWith("px")) {
                 v = Float.parseFloat(s.substring(0, s.length() - 2));
             } else if (s.endsWith("sp")) {
                 v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
-                        Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
+                        Float.parseFloat(s.substring(0, s.length() - 2)), safeDm);
             } else if (s.endsWith("pt")) {
                 v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_PT,
-                        Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
+                        Float.parseFloat(s.substring(0, s.length() - 2)), safeDm);
             } else if (s.endsWith("in")) {
                 v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_IN,
-                        Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
+                        Float.parseFloat(s.substring(0, s.length() - 2)), safeDm);
             } else if (s.endsWith("mm")) {
                 v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM,
-                        Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
+                        Float.parseFloat(s.substring(0, s.length() - 2)), safeDm);
             } else if (s.endsWith("%p")) {
                 v = Float.parseFloat(s.substring(0, s.length() - 2));
             } else if (s.endsWith("%")) {
@@ -460,12 +465,23 @@ final class DrawableResolver {
             return parseColorLiteral(tv.string.toString());
         }
         if (tv.type == TypedValue.TYPE_REFERENCE || tv.type == TypedValue.TYPE_ATTRIBUTE) {
+            return colorFromTypedValue(tv, 1);
+        }
+        return colorFromTypedOrNull(tv);
+    }
+
+    private Integer colorFromTypedValue(TypedValue tv, int depth) {
+        if (tv == null || depth > 8) return null;
+        if (tv.type == TypedValue.TYPE_STRING && tv.string != null) {
+            return parseColorLiteral(tv.string.toString());
+        }
+        if (tv.type == TypedValue.TYPE_REFERENCE || tv.type == TypedValue.TYPE_ATTRIBUTE) {
             if (tv.type == TypedValue.TYPE_REFERENCE) {
                 Integer fw = resolveFrameworkColor(tv.data);
                 if (fw != null) return fw;
             }
-            TypedValue again = valueById(tv.data, tv.type == TypedValue.TYPE_ATTRIBUTE, 1);
-            return colorFromTypedOrNull(again);
+            TypedValue next = valueById(tv.data, tv.type == TypedValue.TYPE_ATTRIBUTE, depth);
+            return colorFromTypedValue(next, depth + 1);
         }
         return colorFromTypedOrNull(tv);
     }
@@ -476,7 +492,7 @@ final class DrawableResolver {
     }
 
     float dimensionPx(String raw, float fallback) {
-        Float lit = parseNumber(raw);
+        Float lit = parseNumber(raw, metrics());
         if (lit != null) return lit;
         TypedValue tv = valueOf(raw, 0);
         if (tv == null) return fallback;
@@ -489,7 +505,7 @@ final class DrawableResolver {
             case TypedValue.TYPE_INT_HEX:
                 return tv.data;
             case TypedValue.TYPE_STRING:
-                Float f = tv.string == null ? null : parseNumber(tv.string.toString());
+                Float f = tv.string == null ? null : parseNumber(tv.string.toString(), metrics());
                 return f == null ? fallback : f;
             case TypedValue.TYPE_REFERENCE:
             case TypedValue.TYPE_ATTRIBUTE: {
@@ -509,7 +525,7 @@ final class DrawableResolver {
     }
 
     float number(String raw, float fallback) {
-        Float lit = parseNumber(raw);
+        Float lit = parseNumber(raw, metrics());
         if (lit != null) return lit;
         TypedValue tv = valueOf(raw, 0);
         if (tv == null) return fallback;
@@ -523,7 +539,7 @@ final class DrawableResolver {
             case TypedValue.TYPE_DIMENSION:
                 return TypedValue.complexToDimension(tv.data, metrics());
             case TypedValue.TYPE_STRING:
-                Float f = tv.string == null ? null : parseNumber(tv.string.toString());
+                Float f = tv.string == null ? null : parseNumber(tv.string.toString(), metrics());
                 return f == null ? fallback : f;
             default:
                 return fallback;
@@ -625,6 +641,17 @@ final class DrawableResolver {
             opts.inSampleSize = sample;
             Bitmap bm = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
             if (bm == null) return null;
+            int largest = Math.max(bm.getWidth(), bm.getHeight());
+            if (largest > maxBitmapPx) {
+                float r = maxBitmapPx / (float) largest;
+                Bitmap scaled = Bitmap.createScaledBitmap(bm,
+                        Math.max(1, Math.round(bm.getWidth() * r)),
+                        Math.max(1, Math.round(bm.getHeight() * r)), true);
+                if (scaled != bm) {
+                    bm.recycle();
+                    bm = scaled;
+                }
+            }
             Resources targetRes = context != null ? context.getResources() : Resources.getSystem();
             return new BitmapDrawable(targetRes, bm);
         } catch (Throwable ignored) {

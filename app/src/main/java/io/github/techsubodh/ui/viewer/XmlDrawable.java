@@ -306,13 +306,13 @@ public final class XmlDrawable extends Drawable {
         XmlNode corners = node.first("corners");
         if (corners != null) {
             float radius = Math.max(0f, res.dimensionPx(corners.attr("radius"), 0f));
-            if (radius > 0) {
-                gd.setCornerRadius(radius);
+            float tl = Math.max(0f, res.dimensionPx(corners.attr("topLeftRadius"), radius));
+            float tr = Math.max(0f, res.dimensionPx(corners.attr("topRightRadius"), radius));
+            float bl = Math.max(0f, res.dimensionPx(corners.attr("bottomLeftRadius"), radius));
+            float br = Math.max(0f, res.dimensionPx(corners.attr("bottomRightRadius"), radius));
+            if (tl == tr && tr == br && br == bl) {
+                if (tl > 0f) gd.setCornerRadius(tl);
             } else {
-                float tl = Math.max(0f, res.dimensionPx(corners.attr("topLeftRadius"), 0f));
-                float tr = Math.max(0f, res.dimensionPx(corners.attr("topRightRadius"), 0f));
-                float bl = Math.max(0f, res.dimensionPx(corners.attr("bottomLeftRadius"), 0f));
-                float br = Math.max(0f, res.dimensionPx(corners.attr("bottomRightRadius"), 0f));
                 gd.setCornerRadii(new float[]{tl, tl, tr, tr, br, br, bl, bl});
             }
         }
@@ -584,8 +584,10 @@ public final class XmlDrawable extends Drawable {
     }
 
     private void drawVector(Canvas canvas, Rect bounds, XmlNode node, int d) {
-        float vw = res.number(node.attr("viewportWidth"), bounds.width());
-        float vh = res.number(node.attr("viewportHeight"), bounds.height());
+        float fallbackW = intrinsicWidth > 0 ? intrinsicWidth : 24f;
+        float fallbackH = intrinsicHeight > 0 ? intrinsicHeight : 24f;
+        float vw = res.number(node.attr("viewportWidth"), fallbackW);
+        float vh = res.number(node.attr("viewportHeight"), fallbackH);
         if (!Float.isFinite(vw) || !Float.isFinite(vh) || vw <= 0 || vh <= 0) return;
         float vectorAlpha = res.number(node.attr("alpha"), 1f);
         if (!Float.isFinite(vectorAlpha)) vectorAlpha = 1f;
@@ -649,10 +651,47 @@ public final class XmlDrawable extends Drawable {
         }
     }
 
+    private Path applyTrimPath(Path source, XmlNode node) {
+        float trimStart = res.number(node.attr("trimPathStart"), 0f);
+        float trimEnd = res.number(node.attr("trimPathEnd"), 1f);
+        float trimOffset = res.number(node.attr("trimPathOffset"), 0f);
+        if (!Float.isFinite(trimStart)) trimStart = 0f;
+        if (!Float.isFinite(trimEnd)) trimEnd = 1f;
+        if (!Float.isFinite(trimOffset)) trimOffset = 0f;
+        if (trimStart == 0f && trimEnd == 1f && trimOffset == 0f) return source;
+        float start = (trimStart + trimOffset) % 1.0f;
+        float end = (trimEnd + trimOffset) % 1.0f;
+        if (start < 0f) start += 1f;
+        if (end < 0f) end += 1f;
+        if (trimStart == trimEnd) return new Path();
+        if (end == 0f && trimEnd > 0f && start == 0f) return source;
+        try {
+            android.graphics.PathMeasure pm = new android.graphics.PathMeasure(source, false);
+            Path out = new Path();
+            do {
+                float len = pm.getLength();
+                if (len <= 0f) continue;
+                float s = start * len;
+                float e = end * len;
+                if (s > e) {
+                    pm.getSegment(s, len, out, true);
+                    pm.getSegment(0f, e, out, true);
+                } else {
+                    pm.getSegment(s, e, out, true);
+                }
+            } while (pm.nextContour());
+            return out;
+        } catch (Throwable ignored) {
+            return source;
+        }
+    }
+
     private void drawVectorPath(Canvas canvas, XmlNode node, float vectorAlpha, int tint) {
         String data = node.attr("pathData");
         if (data == null) return;
         Path path = VectorPath.parse(data);
+        if (path.isEmpty()) return;
+        path = applyTrimPath(path, node);
         if (path.isEmpty()) return;
         String fillTypeVal = res.text(node.attr("fillType", "nonZero"));
         if ("evenOdd".equals(fillTypeVal) || "1".equals(fillTypeVal)) {
@@ -795,11 +834,30 @@ public final class XmlDrawable extends Drawable {
             }
         }
         if (colors == null) {
-            int start = res.color(grad.attr("startColor"), Color.TRANSPARENT);
-            int end = res.color(grad.attr("endColor"), Color.TRANSPARENT);
+            String startRaw = grad.attr("startColor");
+            String endRaw = grad.attr("endColor");
+            Integer startObj = res.colorOrNull(startRaw);
+            Integer endObj = res.colorOrNull(endRaw);
+            int start = startObj != null ? startObj
+                    : (isUnresolvedRef(startRaw) ? fallbackVectorColor : Color.TRANSPARENT);
+            int end = endObj != null ? endObj
+                    : (isUnresolvedRef(endRaw) ? fallbackVectorColor : Color.TRANSPARENT);
+            if ((startObj == null && isUnresolvedRef(startRaw))
+                    || (endObj == null && isUnresolvedRef(endRaw))) {
+                usedFallbackColor = true;
+            }
             String centerRaw = grad.attr("centerColor");
-            colors = centerRaw == null ? new int[]{start, end}
-                    : new int[]{start, res.color(centerRaw, start), end};
+            if (centerRaw == null) {
+                colors = new int[]{start, end};
+            } else {
+                Integer centerObj = res.colorOrNull(centerRaw);
+                int center = centerObj != null ? centerObj
+                        : (isUnresolvedRef(centerRaw) ? fallbackVectorColor : start);
+                if (centerObj == null && isUnresolvedRef(centerRaw)) {
+                    usedFallbackColor = true;
+                }
+                colors = new int[]{start, center, end};
+            }
         }
         float sx = res.number(grad.attr("startX"), 0f);
         float sy = res.number(grad.attr("startY"), 0f);

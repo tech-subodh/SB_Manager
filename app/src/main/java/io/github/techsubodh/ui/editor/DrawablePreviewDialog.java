@@ -172,6 +172,8 @@ public final class DrawablePreviewDialog {
         int level = 0;
         int backgroundMode = 0;
         int defaultChipTextColor;
+        final java.util.concurrent.atomic.AtomicInteger renderGen =
+                new java.util.concurrent.atomic.AtomicInteger();
 
         Controller(Activity activity, File archive, String entryPath, Runnable viewSource) {
             this.activity = activity;
@@ -346,27 +348,54 @@ public final class DrawablePreviewDialog {
                     break;
             }
             backgroundBtn.setText(label);
+            ApkDrawableRenderer.Result r = result;
+            if (r != null && "XML renderer".equals(r.source)) {
+                load();
+            }
+        }
+
+        private int fallbackColorForBackground() {
+            if (backgroundMode == 2) return Color.WHITE;
+            if (backgroundMode == 1) return Color.BLACK;
+            return Color.BLACK;
         }
 
         // ------------------------------------------------------------ rendering
 
         private void load() {
+            final int gen = renderGen.incrementAndGet();
+            final int fallbackColor = fallbackColorForBackground();
+            final int[] state = chips.get(selectedChip).state;
+            final int lvl = level;
             progress.setVisibility(View.VISIBLE);
             error.setVisibility(View.GONE);
             AppExecutors.io().execute(() -> {
+                if (gen != renderGen.get()) return;
                 try {
                     ApkDrawableRenderer.Result r = ApkDrawableRenderer.render(
-                            activity.getApplicationContext(), archive, entryPath, RENDER_PX);
-                    Bitmap bm = ApkDrawableRenderer.rasterize(r,
-                            chips.get(selectedChip).state, level, RENDER_PX);
+                            activity.getApplicationContext(), archive, entryPath, RENDER_PX, fallbackColor);
+                    if (gen != renderGen.get()) return;
+                    Bitmap bm = ApkDrawableRenderer.rasterize(r, state, lvl, RENDER_PX);
+                    if (gen != renderGen.get()) {
+                        if (bm != null && !bm.isRecycled()) bm.recycle();
+                        return;
+                    }
                     result = r;
                     lastBitmap = bm;
-                    post(() -> apply(r, bm));
+                    post(() -> {
+                        if (gen == renderGen.get()) apply(r, bm);
+                    });
                 } catch (ApkDrawableRenderer.RenderException e) {
+                    if (gen != renderGen.get()) return;
                     fallbackXml = e.xml;
-                    post(() -> fail(e.getMessage(), e.xml));
+                    post(() -> {
+                        if (gen == renderGen.get()) fail(e.getMessage(), e.xml);
+                    });
                 } catch (Throwable t) {
-                    post(() -> fail(String.valueOf(t.getMessage()), null));
+                    if (gen != renderGen.get()) return;
+                    post(() -> {
+                        if (gen == renderGen.get()) fail(String.valueOf(t.getMessage()), null);
+                    });
                 }
             });
         }
@@ -374,13 +403,21 @@ public final class DrawablePreviewDialog {
         private void rasterize() {
             final ApkDrawableRenderer.Result r = result;
             if (r == null) return;
+            final int gen = renderGen.incrementAndGet();
             final int[] state = chips.get(selectedChip).state;
             final int lvl = level;
             AppExecutors.io().execute(() -> {
+                if (gen != renderGen.get()) return;
                 Bitmap bm = ApkDrawableRenderer.rasterize(r, state, lvl, RENDER_PX);
+                if (gen != renderGen.get()) {
+                    if (bm != null && !bm.isRecycled()) bm.recycle();
+                    return;
+                }
                 lastBitmap = bm;
                 post(() -> {
-                    if (alive() && bm != null) image.setImageBitmap(bm);
+                    if (alive() && gen == renderGen.get() && bm != null && !bm.isRecycled()) {
+                        image.setImageBitmap(bm);
+                    }
                 });
             });
         }
@@ -388,7 +425,8 @@ public final class DrawablePreviewDialog {
         private void apply(ApkDrawableRenderer.Result r, Bitmap bm) {
             if (!alive()) return;
             progress.setVisibility(View.GONE);
-            if (bm != null) image.setImageBitmap(bm);
+            image.setVisibility(View.VISIBLE);
+            if (bm != null && !bm.isRecycled()) image.setImageBitmap(bm);
             String renderer = "APK resources".equals(r.source)
                     ? activity.getString(R.string.drawable_preview_renderer_apk)
                     : activity.getString(R.string.drawable_preview_renderer_xml);
@@ -464,9 +502,10 @@ public final class DrawablePreviewDialog {
 
         private void sharePng() {
             final Bitmap bm = lastBitmap;
-            if (bm == null) return;
+            if (bm == null || bm.isRecycled()) return;
             AppExecutors.io().execute(() -> {
                 try {
+                    if (bm.isRecycled()) return;
                     File dir = new File(activity.getCacheDir(), "drawable_previews");
                     if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("mkdir");
                     String base = fileName.toLowerCase(Locale.ROOT).replaceAll("\\.xml$", "");

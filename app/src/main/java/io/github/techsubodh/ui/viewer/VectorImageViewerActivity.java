@@ -346,7 +346,7 @@ public class VectorImageViewerActivity extends BaseActivity {
 
         final class Holder extends RecyclerView.ViewHolder {
             final ZoomableImageView imageView;
-            String boundKey;
+            volatile String boundKey;
 
             Holder(@NonNull ZoomableImageView imageView) {
                 super(imageView);
@@ -438,6 +438,19 @@ public class VectorImageViewerActivity extends BaseActivity {
                         opts.inJustDecodeBounds = false;
                         opts.inSampleSize = sample;
                         bm = BitmapFactory.decodeFile(path, opts);
+                        if (bm != null && !bm.isRecycled()) {
+                            int decodedMax = Math.max(bm.getWidth(), bm.getHeight());
+                            if (decodedMax > MAX_BITMAP_PX) {
+                                float r = MAX_BITMAP_PX / (float) decodedMax;
+                                Bitmap scaled = Bitmap.createScaledBitmap(bm,
+                                        Math.max(1, Math.round(bm.getWidth() * r)),
+                                        Math.max(1, Math.round(bm.getHeight() * r)), true);
+                                if (scaled != bm) {
+                                    bm.recycle();
+                                    bm = scaled;
+                                }
+                            }
+                        }
                         bm = applyExifOrientation(path, bm);
                     }
                 } catch (Throwable ignored) {
@@ -446,6 +459,10 @@ public class VectorImageViewerActivity extends BaseActivity {
                     if (iw <= 0 || ih <= 0) {
                         iw = bm.getWidth();
                         ih = bm.getHeight();
+                    }
+                    if (isFinishing() || isDestroyed()) {
+                        bm.recycle();
+                        return;
                     }
                     synchronized (bitmapCache) {
                         bitmapCache.put(requestKey, bm);

@@ -196,6 +196,7 @@ public class FileIconLoader {
         osMetaCache.clear();
         io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer.trimCache();
         io.github.techsubodh.ui.viewer.ApkDrawableRenderer.clearCache();
+        io.github.techsubodh.ui.viewer.AudioArtworkLoader.trimMemory();
         io.github.techsubodh.ui.editor.PickerIconLoader.trimMemory();
     }
 
@@ -898,9 +899,11 @@ public class FileIconLoader {
             return;
         }
         imageView.setImageDrawable(cloneForView(cachedMusicPlaceholderIcon));
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(imageView);
         AudioArtworkLoader.loadThumbnail(path, modified, bitmap -> {
-            if (bitmap == null || cancelled || !key.equals(imageView.getTag())) return;
-            imageView.setImageDrawable(new BitmapDrawable(context.getResources(), bitmap));
+            ImageView target = viewRef.get();
+            if (target == null || bitmap == null || bitmap.isRecycled() || cancelled || !key.equals(target.getTag())) return;
+            target.setImageDrawable(new BitmapDrawable(context.getResources(), bitmap));
         });
     }
 
@@ -2654,6 +2657,7 @@ public class FileIconLoader {
     }
 
     private Drawable loadVectorXmlThumbnailAsync(String path, ImageView fileIconView, Drawable fallbackIcon) {
+        if (path == null || SafFs.isSafPath(path)) return null;
         final String resolvedPath = resolveAccessiblePath(path);
         final File file = new File(resolvedPath);
         long[] xmlMeta = metaMemo.get(path);

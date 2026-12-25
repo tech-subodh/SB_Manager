@@ -501,7 +501,7 @@ public final class GraphicXmlThumbRenderer {
             if (contrasted != padded) {
                 padded.recycle();
             }
-            if (contrasted != raw) {
+            if (contrasted != raw && !raw.isRecycled()) {
                 raw.recycle();
             }
             return contrasted;
@@ -530,9 +530,11 @@ public final class GraphicXmlThumbRenderer {
         double spreadSum = 0.0;
         int nearWhiteCount = 0;
         int count = 0;
+        int[] row = new int[w];
         for (int y = 0; y < h; y += step) {
+            src.getPixels(row, 0, w, 0, y, w, 1);
             for (int x = 0; x < w; x += step) {
-                int px = src.getPixel(x, y);
+                int px = row[x];
                 if (Color.alpha(px) <= 40) continue;
                 int r = Color.red(px);
                 int g = Color.green(px);

@@ -91,6 +91,18 @@ public final class RiveThumbnailCache {
         if (cached == null || !cached.isFile() || cached.length() <= 0) return null;
         try {
             BitmapFactory.Options options = new BitmapFactory.Options();
+            if (maxPx > 0) {
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(cached.getAbsolutePath(), options);
+                if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+                int largest = Math.max(options.outWidth, options.outHeight);
+                int sample = 1;
+                while (largest / (sample * 2) >= maxPx) {
+                    sample *= 2;
+                }
+                options.inSampleSize = sample;
+                options.inJustDecodeBounds = false;
+            }
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
             Bitmap bitmap = BitmapFactory.decodeFile(cached.getAbsolutePath(), options);
             if (bitmap == null) return null;

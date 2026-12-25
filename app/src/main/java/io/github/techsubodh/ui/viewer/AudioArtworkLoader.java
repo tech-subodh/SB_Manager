@@ -70,9 +70,18 @@ public final class AudioArtworkLoader {
         return path + '@' + modified;
     }
 
+    /** Releases cached audio thumbnail and player artwork bitmaps on memory pressure. */
+    public static void trimMemory() {
+        synchronized (LOCK) {
+            THUMBNAILS.evictAll();
+            PLAYER_ARTWORK.evictAll();
+        }
+    }
+
     public static Bitmap getThumbnail(String path, long modified) {
         synchronized (LOCK) {
-            return THUMBNAILS.get(cacheKey(path, modified));
+            Bitmap bm = THUMBNAILS.get(cacheKey(path, modified));
+            return (bm != null && !bm.isRecycled()) ? bm : null;
         }
     }
 
@@ -80,7 +89,7 @@ public final class AudioArtworkLoader {
         String key = cacheKey(path, modified);
         synchronized (LOCK) {
             Bitmap cached = THUMBNAILS.get(key);
-            if (cached != null) {
+            if (cached != null && !cached.isRecycled()) {
                 MAIN.post(() -> callback.accept(cached));
                 return;
             }
@@ -107,6 +116,9 @@ public final class AudioArtworkLoader {
                         THUMBNAILS.put(key, bitmap);
                     }
                 } else {
+                    if (bitmap != null && !bitmap.isRecycled()) {
+                        bitmap.recycle();
+                    }
                     bitmap = null;
                 }
                 completeThumbnail(key, bitmap);

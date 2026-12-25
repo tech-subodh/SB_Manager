@@ -105,6 +105,8 @@ public class PreviewAuditTest {
                 SvgRenderer.computeTargetSize(Float.NaN, Float.POSITIVE_INFINITY, null, 128, 128));
         assertArrayEquals(new int[]{128, 128},
                 SvgRenderer.computeTargetSize(Float.NEGATIVE_INFINITY, 0f, null, 128, 128));
+        assertArrayEquals(new int[]{2048, 1024},
+                SvgRenderer.computeTargetSize(100000f, 50000f, null, 0, 0));
     }
 
     private File writeText(String name, String content) throws Exception {

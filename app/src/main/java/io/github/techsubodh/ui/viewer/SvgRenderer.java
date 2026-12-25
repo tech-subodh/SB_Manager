@@ -51,13 +51,14 @@ public final class SvgRenderer {
         }
         float longEdge = Math.max(w, h);
         float scale = 1f;
-        if (maxLongEdge > 0 && longEdge > maxLongEdge) {
-            scale = maxLongEdge / longEdge;
+        int effectiveMax = maxLongEdge > 0 ? maxLongEdge : 2048;
+        if (longEdge > effectiveMax) {
+            scale = effectiveMax / longEdge;
         } else if (minLongEdge > 0 && longEdge < minLongEdge) {
             scale = minLongEdge / longEdge;
         }
-        int outW = Math.max(1, Math.round(w * scale));
-        int outH = Math.max(1, Math.round(h * scale));
+        int outW = Math.max(1, Math.min(effectiveMax, Math.round(w * scale)));
+        int outH = Math.max(1, Math.min(effectiveMax, Math.round(h * scale)));
         return new int[]{outW, outH};
     }
 
@@ -102,7 +103,10 @@ public final class SvgRenderer {
     /** Renders a thumbnail bitmap from a local/SAF SVG path with optional checkerboard. */
     public static Bitmap decodeThumbnail(String path, int maxSize, boolean checkerboard) {
         if (!isSvgName(path)) return null;
-        try (InputStream in = FileUtils.getInputStream(new File(path))) {
+        try (InputStream in = io.github.techsubodh.util.io.SafFs.isSafPath(path)
+                ? io.github.techsubodh.util.io.SafFs.openInput(
+                        io.github.techsubodh.util.io.SafFs.statWrap(path))
+                : FileUtils.getInputStream(new File(path))) {
             return decodeStream(in, maxSize, maxSize, checkerboard);
         } catch (Throwable ignored) {
             return null;
@@ -127,6 +131,7 @@ public final class SvgRenderer {
     /** Renders an SVG or SVGZ stream into a bounded bitmap. */
     public static Bitmap decodeStream(InputStream rawStream, int minLongEdge, int maxLongEdge, boolean checkerboard) {
         if (rawStream == null) return null;
+        Bitmap rendered = null;
         try {
             SVG svg = parseSvg(rawStream);
             if (svg == null) return null;
@@ -143,7 +148,7 @@ public final class SvgRenderer {
             svg.setDocumentWidth(w);
             svg.setDocumentHeight(h);
 
-            Bitmap rendered = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            rendered = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(rendered);
             svg.renderToCanvas(canvas, new RectF(0f, 0f, w, h));
             if (!checkerboard) return rendered;
@@ -153,6 +158,9 @@ public final class SvgRenderer {
             rendered.recycle();
             return backed;
         } catch (Throwable ignored) {
+            if (rendered != null && !rendered.isRecycled()) {
+                rendered.recycle();
+            }
             return null;
         }
     }
