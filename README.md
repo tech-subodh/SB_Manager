@@ -6,7 +6,7 @@ A free dual pane, Material Design file manager for Android with focus on APKs an
   <img src="./images/Ss1.png" width="200" alt="SB Manager screenshot"> <img src="./images/Ss2.png" width="200" alt="SB Manager screenshot">
 </p>
 
-[![GitHub Release](https://img.shields.io/github/v/release/tech-subodh/SB-Manager?style=for-the-badge&logo=github&label=Download&color=purple)](https://github.com/tech-subodh/SB-Manager/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/tech-subodh/SB_Manager?style=for-the-badge&logo=github&label=Download&color=purple)](https://github.com/tech-subodh/SB_Manager/releases)
 
 [![Telegram Discussion](https://img.shields.io/badge/Telegram%20Discussion-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/MP_Manager_Discussion)
 
@@ -28,7 +28,7 @@ SB Manager can browse and manage local, root and network storage in two panes an
 
 ## Download
 
-Grab the latest APK from [Releases](https://github.com/tech-subodh/SB-Manager/releases). Minimum Android version is 6.0.
+Grab the latest APK from [Releases](https://github.com/tech-subodh/SB_Manager/releases). Minimum Android version is 6.0.
 
 ## Contributing
 

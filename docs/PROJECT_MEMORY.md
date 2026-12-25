@@ -2,9 +2,8 @@
 
 Persistent recovery reference for every active ticket. Update this file at the end of every work session and after every shipped stage.
 
-Last updated: 2026-12-24 (updated package paths for current `main` structure)
-Current branch: `main` (fork remote `origin`: https://github.com/tech-subodh/SB-Manager)
-Upstream: https://github.com/AbdurazaaqMohammed/MP-Manager
+Last updated: 2026-12-25 (migrated standalone repository to `tech-subodh/SB_Manager`)
+Current branch: `main` (standalone remote `origin`: https://github.com/tech-subodh/SB_Manager)
 
 ---
 
@@ -287,7 +286,7 @@ cd "C:\Users\WALTON\Documents\Default Project\repo"
 git status --short
 git add <explicit files only>   # never the untracked items listed in §4
 git commit -m "<message>"
-git push fork feat/re-elf-inspector
+git push origin main
 ```
 
 - `ANDROID_HOME=C:\Users\WALTON\AppData\Local\Android\Sdk`
