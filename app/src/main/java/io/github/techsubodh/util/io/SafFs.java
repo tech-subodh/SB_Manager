@@ -175,11 +175,11 @@ public final class SafFs {
             while (cursor.moveToNext()) {
                 String docId = cursor.getString(0);
                 if (docId == null) continue;
-                String name = cursor.getString(1);
-                String mime = cursor.getString(2);
-                long size = cursor.getLong(3);
-                long modified = cursor.getLong(4);
-                int flags = cursor.getInt(5);
+                String name = cursor.isNull(1) ? null : cursor.getString(1);
+                String mime = cursor.isNull(2) ? null : cursor.getString(2);
+                long size = cursor.isNull(3) ? 0L : cursor.getLong(3);
+                long modified = cursor.isNull(4) ? 0L : cursor.getLong(4);
+                int flags = cursor.isNull(5) ? 0 : cursor.getInt(5);
                 boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
                 boolean writable = isDir
                         ? (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
@@ -199,17 +199,72 @@ public final class SafFs {
         return out;
     }
 
+    /**
+     * Resolves a relative list of child directory names beneath [root] using
+     * {@link DocumentsContract#buildChildDocumentsUriUsingTree(Uri, String)} and
+     * minimal column projections (no {@code DocumentFile.listFiles()} overhead).
+     */
+    public static SafFile resolveChildPath(SafFile root, List<String> segments) {
+        if (root == null) return null;
+        if (segments == null || segments.isEmpty()) return root;
+        String tree = treeOf(root);
+        SafFile current = root;
+        String[] projection = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_FLAGS,
+        };
+        for (String segment : segments) {
+            if (segment == null || segment.isEmpty() || ".".equals(segment)) continue;
+            SafFile next = null;
+            Cursor cursor = null;
+            try {
+                cursor = resolver().query(childrenUri(current), projection, null, null, null);
+                if (cursor == null) return null;
+                while (cursor.moveToNext()) {
+                    String docId = cursor.getString(0);
+                    String name = cursor.isNull(1) ? null : cursor.getString(1);
+                    if (docId == null || !segment.equals(name)) continue;
+                    String mime = cursor.isNull(2) ? null : cursor.getString(2);
+                    long size = cursor.isNull(3) ? 0L : cursor.getLong(3);
+                    long modified = cursor.isNull(4) ? 0L : cursor.getLong(4);
+                    int flags = cursor.isNull(5) ? 0 : cursor.getInt(5);
+                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                    boolean writable = isDir
+                            ? (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
+                            : (flags & DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0;
+                    next = new SafFile(current.getAuthority(), tree, docId,
+                            name, mime, size, modified, isDir, writable);
+                    break;
+                }
+            } catch (Exception e) {
+                return null;
+            } finally {
+                closeQuietly(cursor);
+            }
+            if (next == null) return null;
+            current = next;
+        }
+        return current;
+    }
+
     /** Re-reads one document so a wrapped path has real metadata. */
     public static SafFile stat(SafFile file) {
         Cursor cursor = null;
         try {
             cursor = resolver().query(documentUri(file), DOC_PROJECTION, null, null, null);
             if (cursor == null || !cursor.moveToFirst()) return file;
-            String mime = cursor.getString(2);
-            int flags = cursor.getInt(5);
+            String name = cursor.isNull(1) ? file.getName() : cursor.getString(1);
+            String mime = cursor.isNull(2) ? null : cursor.getString(2);
+            long size = cursor.isNull(3) ? 0L : cursor.getLong(3);
+            long modified = cursor.isNull(4) ? 0L : cursor.getLong(4);
+            int flags = cursor.isNull(5) ? 0 : cursor.getInt(5);
             boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
             return new SafFile(file.getAuthority(), treeOf(file), file.getDocId(),
-                    cursor.getString(1), mime, cursor.getLong(3), cursor.getLong(4), isDir,
+                    name, mime, size, modified, isDir,
                     isDir ? (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
                             : (flags & DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0);
         } catch (Exception e) {
@@ -226,8 +281,18 @@ public final class SafFs {
     }
 
     public static OutputStream openOutput(SafFile file) throws IOException {
-        OutputStream out = resolver().openOutputStream(documentUri(file), "wt");
-        if (out == null) throw new FileNotFoundException(file.getName());
+        return openOutputUri(documentUri(file), file.getName());
+    }
+
+    private static OutputStream openOutputUri(Uri uri, String displayName) throws IOException {
+        ContentResolver r = resolver();
+        OutputStream out;
+        try {
+            out = r.openOutputStream(uri, "wt");
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            out = r.openOutputStream(uri, "w");
+        }
+        if (out == null) throw new FileNotFoundException(displayName);
         return out;
     }
 
@@ -236,12 +301,13 @@ public final class SafFs {
     // ------------------------------------------------------------------
 
     public static boolean delete(SafFile file) {
+        if (file == null) return false;
         try {
-            DocumentsContract.deleteDocument(resolver(), documentUri(file));
-            if (appContext != null && file != null) {
+            boolean deleted = DocumentsContract.deleteDocument(resolver(), documentUri(file));
+            if (deleted && appContext != null) {
                 PrivilegeManager.Staging.purgeForDeletedPath(appContext, file.getPath());
             }
-            return true;
+            return deleted;
         } catch (Exception e) {
             return false;
         }
@@ -331,9 +397,9 @@ public final class SafFs {
         if (created == null) throw new IOException("The provider refused to create " + source.getName());
         InputStream in = null;
         OutputStream out = null;
+        boolean completed = false;
         try {
-            out = resolver().openOutputStream(created, "wt");
-            if (out == null) throw new FileNotFoundException(source.getName());
+            out = openOutputUri(created, source.getName());
             in = new FileInputStream(source);
             byte[] buffer = new byte[65536];
             int n;
@@ -341,9 +407,17 @@ public final class SafFs {
                 if (listener != null) listener.checkpoint();
                 out.write(buffer, 0, n);
             }
+            out.flush();
+            completed = true;
         } finally {
             closeQuietly(in);
             closeQuietly(out);
+            if (!completed) {
+                try {
+                    DocumentsContract.deleteDocument(resolver(), created);
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 
@@ -357,13 +431,16 @@ public final class SafFs {
         String rootId = rootDocId(tree);
         if (rootId != null && rootId.equals(docId)) return null;
         int slash = docId.lastIndexOf('/');
-        // Path-shaped ids (the injected provider) can be trimmed; opaque ids
-        // cannot, so those jump to the root rather than inventing a parent.
+        // Path-shaped ids (the injected provider and primary:... storage) can
+        // be trimmed, but never escape above the granted tree root.
         if (slash > 0) {
             String parentId = docId.substring(0, slash);
-            return new SafFile(file.getAuthority(), tree, parentId,
-                    nameOfPath(parentId), DocumentsContract.Document.MIME_TYPE_DIR,
-                    0L, 0L, true, true);
+            if (io.github.techsubodh.storage.saf.AndroidDataSafManager
+                    .isParentWithinTree(parentId, rootId)) {
+                return new SafFile(file.getAuthority(), tree, parentId,
+                        nameOfPath(parentId), DocumentsContract.Document.MIME_TYPE_DIR,
+                        0L, 0L, true, true);
+            }
         }
         if (rootId != null) {
             return new SafFile(file.getAuthority(), tree, rootId,
@@ -535,6 +612,7 @@ public final class SafFs {
             SafFile created = createChild(destParent, source.getName(), source.getMimeType());
             InputStream in = null;
             OutputStream out = null;
+            boolean completed = false;
             try {
                 in = openInput(source);
                 out = openOutput(created);
@@ -544,9 +622,12 @@ public final class SafFs {
                     if (listener != null) listener.checkpoint();
                     out.write(buffer, 0, n);
                 }
+                out.flush();
+                completed = true;
             } finally {
                 closeQuietly(in);
                 closeQuietly(out);
+                if (!completed) delete(created);
             }
             if (listener != null) listener.onBytes(Math.max(1L, source.length()));
         }

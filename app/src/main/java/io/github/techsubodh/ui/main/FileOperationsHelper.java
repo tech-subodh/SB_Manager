@@ -1146,8 +1146,11 @@ public class FileOperationsHelper {
                     }
                 }
                 if (move) {
-                    if (f instanceof SafFile) SafFs.delete((SafFile) f);
-                    else FileUtils.deleteTree(f, null);
+                    if (f instanceof SafFile) {
+                        if (!SafFs.delete((SafFile) f)) {
+                            feedback(context.getString(R.string.saf_delete_failed, f.getName()));
+                        }
+                    } else FileUtils.deleteTree(f, null);
                 }
                 FileUtils.Measure im = info.of(f);
                 done += im.files;
@@ -1222,7 +1225,9 @@ public class FileOperationsHelper {
                     try {
                         if (listener != null) listener.onFile(new File(s.getPath()), new File(destinationFolder.getPath(), s.getName()));
                         SafFs.copySafToSaf(s, (SafFile) destinationFolder, listener);
-                        if (move) SafFs.delete(s);
+                        if (move && !SafFs.delete(s)) {
+                            feedback(context.getString(R.string.saf_delete_failed, s.getName()));
+                        }
                         FileUtils.Measure im = info.of(s);
                         done += im.files;
                         advanceActiveProgress(done, totalFiles);
@@ -1250,7 +1255,9 @@ public class FileOperationsHelper {
                     if (dest == null || dest.equals(s)) continue;
                     try {
                         SafFs.copyToRecursive(s, dest, listener);
-                        if (move) SafFs.delete(s);
+                        if (move && !SafFs.delete(s)) {
+                            feedback(context.getString(R.string.saf_delete_failed, s.getName()));
+                        }
                         FileUtils.Measure im = info.of(s);
                         done += im.files;
                         advanceActiveProgress(done, totalFiles);

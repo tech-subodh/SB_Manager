@@ -77,6 +77,9 @@ public class SafFile extends File {
      */
     public String getDisplayPath() {
         if (docId != null && docId.startsWith("/")) return docId;
+        String primaryPath = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                .displayPathForExternalDocId(docId);
+        if (primaryPath != null) return primaryPath;
         // Tree-granted providers whose ids are not bare paths (e.g. Termux
         // hands out absolute paths through a tree): show the granted tree's
         // own document path plus the relative id, decoded - never the
@@ -95,7 +98,10 @@ public class SafFile extends File {
         if (treeUri == null) return null;
         try {
             String treeId = DocumentsContract.getTreeDocumentId(Uri.parse(treeUri));
-            return treeId != null && treeId.startsWith("/") ? treeId : null;
+            if (treeId == null) return null;
+            if (treeId.startsWith("/")) return treeId;
+            return io.github.techsubodh.storage.saf.AndroidDataSafManager
+                    .displayPathForExternalDocId(treeId);
         } catch (Exception e) {
             return null;
         }

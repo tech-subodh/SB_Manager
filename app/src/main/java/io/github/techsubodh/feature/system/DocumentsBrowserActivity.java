@@ -63,7 +63,6 @@ public class DocumentsBrowserActivity extends BaseActivity {
     private static final String PREFS = "documents_browser";
     private static final String KEY_SCROLL_POS = "docs_scroll_pos";
     private static final String KEY_TREES = "granted_trees";
-    private static final int REQ_PICK_TREE = 4711;
 
     private static final String[] ROOT_PROJECTION = {
             DocumentsContract.Root.COLUMN_TITLE,
@@ -75,6 +74,30 @@ public class DocumentsBrowserActivity extends BaseActivity {
     private ProgressBar progress;
     private RowAdapter adapter;
     private int pendingScrollPosition = -1;
+
+    private final androidx.activity.result.ActivityResultLauncher<Intent> pickTreeLauncher =
+            registerForActivityResult(
+                    new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+                    result -> {
+                        Intent data = result.getData();
+                        if (result.getResultCode() != RESULT_OK || data == null) return;
+                        Uri uri = data.getData();
+                        if (uri == null) return;
+                        io.github.techsubodh.storage.saf.AndroidDataSafManager
+                                .persistTreePermission(this, uri, data.getFlags());
+                        recordGrantedTree(this, uri);
+                        loadLocations();
+                    });
+
+    /** Records a granted SAF tree URI so it appears in the Documents providers list. */
+    public static void recordGrantedTree(Context context, Uri uri) {
+        if (context == null || uri == null) return;
+        SharedPreferences p = context.getSharedPreferences(PREFS, MODE_PRIVATE);
+        Set<String> granted = new LinkedHashSet<>(p.getStringSet(KEY_TREES, Collections.emptySet()));
+        if (granted.add(uri.toString())) {
+            p.edit().putStringSet(KEY_TREES, granted).apply();
+        }
+    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -119,7 +142,11 @@ public class DocumentsBrowserActivity extends BaseActivity {
 
     private Set<String> grantedTrees() {
         // A copy: the set handed out by getStringSet must not be mutated.
-        return new LinkedHashSet<>(prefs().getStringSet(KEY_TREES, Collections.emptySet()));
+        Set<String> merged = new LinkedHashSet<>(prefs().getStringSet(KEY_TREES, Collections.emptySet()));
+        for (Uri persisted : io.github.techsubodh.storage.saf.AndroidDataSafManager.persistedTreeUris(this)) {
+            merged.add(persisted.toString());
+        }
+        return merged;
     }
 
     private void loadLocations() {
@@ -206,32 +233,13 @@ public class DocumentsBrowserActivity extends BaseActivity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         try {
-            startActivityForResult(intent, REQ_PICK_TREE);
+            pickTreeLauncher.launch(intent);
         } catch (Exception e) {
             MpFeedback.show(this, getString(R.string.docs_no_picker), null);
         }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_TREE || resultCode != RESULT_OK || data == null) return;
-        Uri uri = data.getData();
-        if (uri == null) return;
-        int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
-                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        try {
-            getContentResolver().takePersistableUriPermission(uri, flags);
-        } catch (Exception ignored) {
-            // Not persistable: the tree still works for this session, it just
-            // will not be listed after a restart.
-        }
-        Set<String> granted = grantedTrees();
-        granted.add(uri.toString());
-        prefs().edit().putStringSet(KEY_TREES, granted).apply();
-        loadLocations();
     }
 
     /** Live sidebar refresh when MainActivity is up (pin changes from here). */

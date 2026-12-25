@@ -1401,6 +1401,104 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             MpFeedback.show(this, rss.getString(R.string.screen_capture_permission_needed_for_color_picker), findViewById(R.id.bottomBar));
         }});
 
+    private String pendingSafRequestedDocId;
+    private String pendingSafTargetPath;
+    private boolean pendingSafPane1 = true;
+
+    private final ActivityResultLauncher<Intent> safTreeLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            this::handleSafTreeResult);
+
+    private void launchAndroidDataSafPicker(Intent intent, String requestedDocId, String targetPath, boolean pane1) {
+        pendingSafRequestedDocId = requestedDocId;
+        pendingSafTargetPath = targetPath;
+        pendingSafPane1 = pane1;
+        try {
+            safTreeLauncher.launch(intent);
+        } catch (Exception e) {
+            pendingSafRequestedDocId = null;
+            pendingSafTargetPath = null;
+            if (!io.github.techsubodh.storage.saf.AndroidDataSafManager.isDocumentsPickerAvailable(this)) {
+                MpFeedback.show(this, getString(R.string.docs_no_picker), findViewById(R.id.bottomBar));
+            } else {
+                File retryTarget = targetPath == null ? null : new File(targetPath);
+                io.github.techsubodh.storage.saf.AndroidDataSafDialog.showBlockedDialog(
+                        this,
+                        requestedDocId,
+                        false,
+                        retryTarget != null ? () -> showAndroidDataAccessGuide(retryTarget, pane1) : null,
+                        retryTarget != null ? () -> showShizukuGuideOnce(retryTarget, pane1) : null);
+            }
+        }
+    }
+
+    private void handleSafTreeResult(androidx.activity.result.ActivityResult result) {
+        final String requestedDocId = pendingSafRequestedDocId;
+        final String targetPath = pendingSafTargetPath;
+        final boolean pane1 = pendingSafPane1;
+        pendingSafRequestedDocId = null;
+        pendingSafTargetPath = null;
+
+        Intent data = result == null ? null : result.getData();
+        if (result == null || result.getResultCode() != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        final Uri treeUri = data.getData();
+        final File retryTarget = targetPath == null ? null : new File(targetPath);
+        io.github.techsubodh.storage.saf.AndroidDataSafManager.PickValidationResult validation =
+                io.github.techsubodh.storage.saf.AndroidDataSafManager
+                        .validatePickedTreeForAndroidData(treeUri, requestedDocId);
+        if (validation != io.github.techsubodh.storage.saf.AndroidDataSafManager.PickValidationResult.VALID) {
+            io.github.techsubodh.storage.saf.AndroidDataSafDialog.showBlockedDialog(
+                    this,
+                    requestedDocId,
+                    true,
+                    retryTarget != null ? () -> showAndroidDataAccessGuide(retryTarget, pane1) : null,
+                    retryTarget != null ? () -> showShizukuGuideOnce(retryTarget, pane1) : null);
+            return;
+        }
+
+        final io.github.techsubodh.storage.saf.AndroidDataSafManager.PersistResult persisted =
+                io.github.techsubodh.storage.saf.AndroidDataSafManager
+                        .persistTreePermission(this, treeUri, data.getFlags());
+        io.github.techsubodh.feature.system.DocumentsBrowserActivity.recordGrantedTree(this, treeUri);
+        MpFeedback.show(
+                this,
+                getString(persisted.getPersisted()
+                        ? R.string.saf_android_data_granted
+                        : R.string.saf_android_data_session_only),
+                findViewById(R.id.bottomBar));
+
+        final Context appContext = getApplicationContext();
+        listingExecutor.execute(() -> {
+            final SafFile resolved = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                    .resolveSafDirInTree(appContext, treeUri, targetPath);
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (resolved == null) {
+                    io.github.techsubodh.storage.saf.AndroidDataSafDialog.showBlockedDialog(
+                            this,
+                            requestedDocId,
+                            false,
+                            retryTarget != null ? () -> showAndroidDataAccessGuide(retryTarget, pane1) : null,
+                            retryTarget != null ? () -> showShizukuGuideOnce(retryTarget, pane1) : null);
+                    return;
+                }
+                loadSafFolderInPaneUnchecked(resolved, pane1, true);
+            });
+        });
+    }
+
+    private void showAndroidDataAccessGuide(File folder, boolean pane1) {
+        if (isFinishing() || isDestroyed()) return;
+        final String folderPath = folder == null ? null : folder.getAbsolutePath();
+        io.github.techsubodh.storage.saf.AndroidDataSafDialog.showAccessDialog(
+                this,
+                folderPath,
+                (intent, requestedDocId) -> launchAndroidDataSafPicker(intent, requestedDocId, folderPath, pane1),
+                folder != null ? () -> showShizukuGuideOnce(folder, pane1) : null);
+    }
+
     private void setupSystemBars() {
         ThemeRegistry.applySystemBars(this);
         Window window = getWindow();
@@ -1884,17 +1982,28 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
                         return;
                     }
                     String name = resolveNewEntryName(ogFolder, rawInput, isDirectory);
-                    boolean success;
                     if (SafFs.isSaf(ogFolder)) {
-                        success = isDirectory
-                                ? SafFs.createDirectory((SafFile) ogFolder, name)
-                                : SafFs.createFile((SafFile) ogFolder, name, null);
+                        final SafFile parentSaf = (SafFile) ogFolder;
+                        final String entryName = name;
+                        final boolean makeDir = isDirectory;
+                        final boolean targetPane1 = isPane1;
+                        AppExecutors.io().execute(() -> {
+                            final boolean created = makeDir
+                                    ? SafFs.createDirectory(parentSaf, entryName)
+                                    : SafFs.createFile(parentSaf, entryName, null);
+                            AppExecutors.runOnUiIfAlive(this, () -> {
+                                if (created) {
+                                    refreshPaneAfterChange(targetPane1, entryName);
+                                    highlightAndFocusItem(targetPane1, entryName);
+                                } else {
+                                    MpFeedback.show(this, getString(R.string.docs_error), findViewById(R.id.bottomBar));
+                                }
+                            });
+                        });
+                        return;
                     } else {
                         createLocalEntry(ogFolder, name, isDirectory, isPane1);
                         return;
-                    }
-                    if (success) {
-                        highlightAndFocusItem(isPane1, name);
                     }
                 });
             });
@@ -2986,6 +3095,19 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
         }
 
         if (files == null || (files.length == 0 && !canWriteNormally(folder))) {
+            if (restrictedAppData
+                    && io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()) {
+                SafFile persistedSaf = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                        .resolveSafDirForPath(this, folderPath);
+                if (persistedSaf != null) {
+                    AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
+                        if (isNetworkPaneLoadCurrent(pane1, generation)) {
+                            loadSafFolderInPaneUnchecked(persistedSaf, pane1, false);
+                        }
+                    });
+                    return null;
+                }
+            }
             if (fileEngine == PrivilegeManager.Backend.SHIZUKU && restrictedAppData && !PrivilegeManager.Shizuku.ready()) {
                 AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
                     try {
@@ -2998,7 +3120,11 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
                 if (restrictedAppData && fileEngine == PrivilegeManager.Backend.NONE) {
                     AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
                         if (isNetworkPaneLoadCurrent(pane1, generation)) {
-                            showShizukuGuideOnce(folder, pane1);
+                            if (io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()) {
+                                showAndroidDataAccessGuide(folder, pane1);
+                            } else {
+                                showShizukuGuideOnce(folder, pane1);
+                            }
                         }
                     });
                     return null;

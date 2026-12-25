@@ -1191,6 +1191,23 @@
     <string name="docs_no_picker">此设备上没有可用的系统文件选择器</string>
     <string name="docs_tool_subtitle">在窗格中浏览 SAF 位置，例如已修补应用的数据</string>
     <string name="docs_tool_title">文档提供程序</string>
+    <string name="saf_android_data_title">访问 %1$s</string>
+    <string name="saf_android_data_msg_api30">通过系统文件选择器授予一次文件夹访问权限，无需 Root、ADB 或 Shizuku。打开选择器后点按“使用此文件夹”。</string>
+    <string name="saf_android_data_msg_api34">Android 14+ 限制直接选择顶层 Android/data 或 Android/obb 文件夹。请输入或选择应用包名以通过 SAF 请求访问其目录。</string>
+    <string name="saf_android_data_pkg_label">目标包名</string>
+    <string name="saf_android_data_pkg_hint">com.example.app</string>
+    <string name="saf_android_data_pkg_invalid">请输入有效的 Android 包名（例如 com.example.app）</string>
+    <string name="saf_android_data_grant">授予文件夹权限</string>
+    <string name="saf_android_data_use_shizuku">使用 Shizuku</string>
+    <string name="saf_android_data_loading_apps">正在加载已安装应用…</string>
+    <string name="saf_android_data_no_apps">未找到匹配的应用</string>
+    <string name="saf_android_data_blocked_title">系统选择器阻止了该文件夹</string>
+    <string name="saf_android_data_blocked_msg">设备的 DocumentsUI 阻止或未授予 %1$s 的访问权限。Android 14+ 更新后的系统文件选择器可能禁止选择 Android/data 或 Android/obb 目录。你可以重试指定应用包名，或改用 Shizuku。</string>
+    <string name="saf_android_data_wrong_folder">所选文件夹未授予 %1$s 的访问权限，请选择请求的文件夹本身。</string>
+    <string name="saf_android_data_retry">重试</string>
+    <string name="saf_android_data_granted">已保存文件夹访问权限</string>
+    <string name="saf_android_data_session_only">已临时打开文件夹（无法持久化权限）</string>
+    <string name="saf_delete_failed">无法从提供程序删除 %1$s</string>
     <string name="don_t_show_again_button">添加“不再显示”按钮</string>
     <string name="donate">捐赠</string>
     

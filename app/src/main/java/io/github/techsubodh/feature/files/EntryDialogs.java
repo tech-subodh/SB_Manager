@@ -714,7 +714,9 @@ public class EntryDialogs {
             for (File file : files) {
                 pm.control().checkpoint();
                 if (file instanceof SafFile saf) {
-                    SafFs.delete(saf);
+                    if (!SafFs.delete(saf)) {
+                        throw new IOException(context.getString(R.string.saf_delete_failed, file.getName()));
+                    }
                 } else if (!FileUtils.deleteTreeParallel(file, countingDeleter(pm, removed, total))) {
                     throw new IOException(context.getString(R.string.delete_failed, file.getName()));
                 } else {
@@ -1091,7 +1093,9 @@ public class EntryDialogs {
             return;
         }
         if (dest instanceof SafFile saf) {
-            SafFs.delete(saf);
+            if (!SafFs.delete(saf)) {
+                throw new java.io.IOException(context.getString(R.string.saf_delete_failed, dest.getName()));
+            }
             return;
         }
         if (!dest.delete() && useElevated) {
