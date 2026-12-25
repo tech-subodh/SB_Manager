@@ -7,7 +7,7 @@ import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.util.LruCache;
+import androidx.collection.LruCache;
 
 import androidx.annotation.Nullable;
 
@@ -30,6 +30,7 @@ public final class GraphicXmlThumbRenderer {
 
     public static final long MAX_XML_BYTES = 2L * 1024L * 1024L;
     private static final int SNIFF_BYTES = 512;
+    private static final int TEXT_SNIFF_RETRY_BYTES = 8192;
     private static final int MAX_CACHE_BYTES = (int) Math.min(
             8L * 1024L * 1024L,
             Math.max(2L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 16L));
@@ -42,11 +43,11 @@ public final class GraphicXmlThumbRenderer {
     private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<>(MAX_CACHE_BYTES) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
-            return value == null ? 0 : value.getByteCount();
+            return value == null ? 0 : Math.max(1, value.getByteCount());
         }
     };
 
-    /** Maps "path:mtime" to detected root tag name, or "" when non-graphic. */
+    /** Maps "path:mtime:size" to detected root tag name, or "" when non-graphic. */
     private static final LruCache<String, String> SNIFF_CACHE = new LruCache<>(2000);
 
     private GraphicXmlThumbRenderer() {
@@ -63,12 +64,28 @@ public final class GraphicXmlThumbRenderer {
     }
 
     public static String cacheKey(String path, long lastModified, boolean isDarkTheme) {
-        return path + ":" + lastModified + ":" + (isDarkTheme ? "d" : "l");
+        return cacheKey(path, lastModified, -1L, 0, isDarkTheme);
+    }
+
+    public static String cacheKey(String path, long lastModified, long fileLen,
+                                  int targetPx, boolean isDarkTheme) {
+        return path + ":" + lastModified + ":" + fileLen + ":" + targetPx + ":" + (isDarkTheme ? "d" : "l");
+    }
+
+    private static String sniffKey(String path, long lastModified, long fileLen) {
+        return path + ":" + lastModified + ":" + fileLen;
     }
 
     @Nullable
     public static Bitmap getCachedThumbnail(String path, long lastModified, boolean isDarkTheme) {
-        String key = cacheKey(path, lastModified, isDarkTheme);
+        return getCachedThumbnail(path, lastModified, -1L, 0, isDarkTheme);
+    }
+
+    @Nullable
+    public static Bitmap getCachedThumbnail(String path, long lastModified, long fileLen,
+                                            int targetPx, boolean isDarkTheme) {
+        if (path == null) return null;
+        String key = cacheKey(path, lastModified, fileLen, targetPx, isDarkTheme);
         synchronized (THUMB_CACHE) {
             Bitmap bm = THUMB_CACHE.get(key);
             return (bm != null && !bm.isRecycled()) ? bm : null;
@@ -81,26 +98,30 @@ public final class GraphicXmlThumbRenderer {
      */
     @Nullable
     public static String peekSniffedRoot(String path, long lastModified) {
-        String key = path + ":" + lastModified;
+        return peekSniffedRoot(path, lastModified, -1L);
+    }
+
+    @Nullable
+    public static String peekSniffedRoot(String path, long lastModified, long fileLen) {
+        if (path == null) return null;
+        String key = sniffKey(path, lastModified, fileLen);
         synchronized (SNIFF_CACHE) {
             return SNIFF_CACHE.get(key);
         }
     }
 
     /**
-     * Sniffs whether {@code file} is a plain-text graphic XML
-     * ({@code <vector>}, {@code <animated-vector>}, {@code <shape>}, {@code <svg>})
-     * or a compiled binary AXML ({@code 0x03 0x00 0x08 0x00}) whose root element
-     * is {@code vector}, {@code animated-vector}, or {@code shape}.
+     * Sniffs whether {@code file} is a plain-text graphic XML or a compiled binary
+     * AXML ({@code 0x03 0x00 0x08 0x00}) whose root element is a supported drawable/SVG tag.
      */
     @Nullable
     public static String sniffRootTag(File file) {
         if (file == null || !file.isFile() || !file.canRead()) return null;
         long len = file.length();
         long mtime = file.lastModified();
-        String sniffKey = file.getAbsolutePath() + ":" + mtime;
+        String key = sniffKey(file.getAbsolutePath(), mtime, len);
         synchronized (SNIFF_CACHE) {
-            String cached = SNIFF_CACHE.get(sniffKey);
+            String cached = SNIFF_CACHE.get(key);
             if (cached != null) return cached.isEmpty() ? null : cached;
         }
         String detected = "";
@@ -108,7 +129,7 @@ public final class GraphicXmlThumbRenderer {
             detected = readAndMatchRootTag(file, len);
         }
         synchronized (SNIFF_CACHE) {
-            SNIFF_CACHE.put(sniffKey, detected);
+            SNIFF_CACHE.put(key, detected);
         }
         return detected.isEmpty() ? null : detected;
     }
@@ -117,18 +138,37 @@ public final class GraphicXmlThumbRenderer {
         return sniffRootTag(file) != null;
     }
 
+    private static boolean isSupportedGraphicTag(String tag, boolean allowSvg) {
+        if (tag == null || tag.isEmpty()) return false;
+        switch (tag) {
+            case "vector":
+            case "animated-vector":
+            case "shape":
+            case "selector":
+            case "animated-selector":
+            case "layer-list":
+            case "level-list":
+            case "adaptive-icon":
+            case "ripple":
+            case "inset":
+            case "clip":
+            case "scale":
+            case "rotate":
+            case "transition":
+            case "animation-list":
+            case "bitmap":
+            case "nine-patch":
+                return true;
+            case "svg":
+                return allowSvg;
+            default:
+                return false;
+        }
+    }
+
     private static String readAndMatchRootTag(File file, long fileLen) {
         byte[] buf = new byte[SNIFF_BYTES];
-        int total = 0;
-        try (InputStream in = new FileInputStream(file)) {
-            while (total < buf.length) {
-                int r = in.read(buf, total, buf.length - total);
-                if (r <= 0) break;
-                total += r;
-            }
-        } catch (Throwable ignored) {
-            return "";
-        }
+        int total = readHead(file, buf);
         if (total <= 0) return "";
 
         // Compiled Android Binary XML (AXML): RES_XML_TYPE (0x0003), headerSize (0x0008).
@@ -150,7 +190,33 @@ public final class GraphicXmlThumbRenderer {
             return "";
         }
 
-        return sniffTextXmlRoot(buf, total);
+        String fromHead = sniffTextXmlRoot(buf, total);
+        if (fromHead != null) return fromHead;
+        // Comment / XML declaration exceeded 512 bytes (common for Apache license headers).
+        if (fileLen > SNIFF_BYTES) {
+            int retrySize = (int) Math.min(fileLen, TEXT_SNIFF_RETRY_BYTES);
+            byte[] wider = new byte[retrySize];
+            int widerTotal = readHead(file, wider);
+            if (widerTotal > 0) {
+                String fromWider = sniffTextXmlRoot(wider, widerTotal);
+                return fromWider == null ? "" : fromWider;
+            }
+        }
+        return "";
+    }
+
+    private static int readHead(File file, byte[] buf) {
+        int total = 0;
+        try (InputStream in = new FileInputStream(file)) {
+            while (total < buf.length) {
+                int r = in.read(buf, total, buf.length - total);
+                if (r <= 0) break;
+                total += r;
+            }
+        } catch (Throwable ignored) {
+            return 0;
+        }
+        return total;
     }
 
     /**
@@ -189,7 +255,9 @@ public final class GraphicXmlThumbRenderer {
                     int nameIdx = bb.getInt(pos + chunkHeaderSize + 4);
                     if (nameIdx < 0 || nameIdx >= pool.length || pool[nameIdx] == null) return "";
                     String tag = pool[nameIdx].toLowerCase(Locale.ROOT);
-                    if ("vector".equals(tag) || "animated-vector".equals(tag) || "shape".equals(tag)) {
+                    int colon = tag.indexOf(':');
+                    if (colon >= 0) tag = tag.substring(colon + 1);
+                    if (isSupportedGraphicTag(tag, false)) {
                         return tag;
                     }
                     return "";
@@ -220,6 +288,7 @@ public final class GraphicXmlThumbRenderer {
         String[] out = new String[stringCount];
         for (int i = 0; i < stringCount; i++) {
             int relOffset = bb.getInt(offsetsBase + i * 4);
+            if (relOffset < 0) continue;
             int p = dataBase + relOffset;
             if (p < dataBase || p >= chunkEnd) continue;
             if (utf8) {
@@ -233,7 +302,6 @@ public final class GraphicXmlThumbRenderer {
                     byteLen = ((byteLen & 0x7F) << 8) | (data[p++] & 0xFF);
                 }
                 if (byteLen < 0 || p + byteLen > chunkEnd) continue;
-                // Optimization: only decode short tag-length strings cleanly; still decode small pool strings safely.
                 out[i] = new String(data, p, byteLen, StandardCharsets.UTF_8);
             } else {
                 if (p + 2 > chunkEnd) continue;
@@ -252,35 +320,53 @@ public final class GraphicXmlThumbRenderer {
         return out;
     }
 
+    /**
+     * Parses the start of a text XML buffer. Returns {@code null} when a leading
+     * declaration/comment/DOCTYPE is truncated at {@code total} (caller may retry
+     * with a wider buffer), {@code ""} when non-graphic, or the root tag name.
+     */
+    @Nullable
     private static String sniffTextXmlRoot(byte[] buf, int total) {
-        String head = new String(buf, 0, total, StandardCharsets.UTF_8);
+        String head;
+        if (total >= 2 && (buf[0] & 0xFF) == 0xFF && (buf[1] & 0xFF) == 0xFE) {
+            head = new String(buf, 2, (total - 2) & ~1, StandardCharsets.UTF_16LE);
+        } else if (total >= 2 && (buf[0] & 0xFF) == 0xFE && (buf[1] & 0xFF) == 0xFF) {
+            head = new String(buf, 2, (total - 2) & ~1, StandardCharsets.UTF_16BE);
+        } else if (total >= 3 && (buf[0] & 0xFF) == 0xEF
+                && (buf[1] & 0xFF) == 0xBB && (buf[2] & 0xFF) == 0xBF) {
+            head = new String(buf, 3, total - 3, StandardCharsets.UTF_8);
+        } else {
+            head = new String(buf, 0, total, StandardCharsets.UTF_8);
+        }
         int i = 0;
         int n = head.length();
         if (n > 0 && head.charAt(0) == '\uFEFF') i++;
         while (i < n) {
             while (i < n && Character.isWhitespace(head.charAt(i))) i++;
-            if (i >= n || head.charAt(i) != '<') return "";
+            if (i >= n) return null;
+            if (head.charAt(i) != '<') return "";
             if (head.startsWith("<?", i)) {
                 int end = head.indexOf("?>", i + 2);
-                if (end < 0) return "";
+                if (end < 0) return null;
                 i = end + 2;
                 continue;
             }
             if (head.startsWith("<!--", i)) {
                 int end = head.indexOf("-->", i + 4);
-                if (end < 0) return "";
+                if (end < 0) return null;
                 i = end + 3;
                 continue;
             }
             if (head.startsWith("<!", i)) {
                 int end = head.indexOf('>', i + 2);
-                if (end < 0) return "";
+                if (end < 0) return null;
                 i = end + 1;
                 continue;
             }
             break;
         }
-        if (i >= n || head.charAt(i) != '<') return "";
+        if (i >= n) return null;
+        if (head.charAt(i) != '<') return "";
         int start = i + 1;
         int end = start;
         while (end < n) {
@@ -288,17 +374,12 @@ public final class GraphicXmlThumbRenderer {
             if (Character.isWhitespace(c) || c == '>' || c == '/') break;
             end++;
         }
+        if (end >= n && start < n) return null;
         if (end <= start) return "";
         String tag = head.substring(start, end).toLowerCase(Locale.ROOT);
-        switch (tag) {
-            case "vector":
-            case "animated-vector":
-            case "shape":
-            case "svg":
-                return tag;
-            default:
-                return "";
-        }
+        int colon = tag.indexOf(':');
+        if (colon >= 0) tag = tag.substring(colon + 1);
+        return isSupportedGraphicTag(tag, true) ? tag : "";
     }
 
     /** Computes 3dp inner shadow padding (clamped for small bitmaps). */
@@ -337,7 +418,8 @@ public final class GraphicXmlThumbRenderer {
         if (context == null || file == null || targetPx <= 0) return null;
         String path = file.getAbsolutePath();
         long mtime = file.lastModified();
-        Bitmap cached = getCachedThumbnail(path, mtime, isDarkTheme);
+        long len = file.length();
+        Bitmap cached = getCachedThumbnail(path, mtime, len, targetPx, isDarkTheme);
         if (cached != null) return cached;
 
         String root = sniffRootTag(file);
@@ -355,8 +437,9 @@ public final class GraphicXmlThumbRenderer {
                     raw = SvgRenderer.decodeStream(in, innerPx, innerPx, false);
                 }
             } else {
-                XmlDrawable.setFallbackVectorColor(isDarkTheme ? 0xFFFFFFFF : 0xFF000000);
-                ApkDrawableRenderer.Result res = ApkDrawableRenderer.renderFile(context, file, innerPx);
+                int fallbackColor = isDarkTheme ? 0xFFFFFFFF : 0xFF000000;
+                ApkDrawableRenderer.Result res = ApkDrawableRenderer.renderFile(
+                        context, file, innerPx, fallbackColor);
                 if (res != null && res.ok()) {
                     raw = ApkDrawableRenderer.rasterize(res, null, 0, innerPx);
                 }
@@ -374,7 +457,7 @@ public final class GraphicXmlThumbRenderer {
         if (finalBm != padded) {
             padded.recycle();
         }
-        String key = cacheKey(path, mtime, isDarkTheme);
+        String key = cacheKey(path, mtime, len, targetPx, isDarkTheme);
         synchronized (THUMB_CACHE) {
             THUMB_CACHE.put(key, finalBm);
         }

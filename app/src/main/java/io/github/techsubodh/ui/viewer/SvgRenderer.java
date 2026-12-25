@@ -37,9 +37,11 @@ public final class SvgRenderer {
     /** Computes scaled integer {@code [width, height]} preserving aspect ratio within bounds. */
     public static int[] computeTargetSize(float docWidth, float docHeight, RectF viewBox,
                                           int minLongEdge, int maxLongEdge) {
-        float w = docWidth;
-        float h = docHeight;
-        if ((w <= 0f || h <= 0f) && viewBox != null && viewBox.width() > 0f && viewBox.height() > 0f) {
+        float w = Float.isFinite(docWidth) ? docWidth : -1f;
+        float h = Float.isFinite(docHeight) ? docHeight : -1f;
+        if ((w <= 0f || h <= 0f) && viewBox != null
+                && Float.isFinite(viewBox.width()) && Float.isFinite(viewBox.height())
+                && viewBox.width() > 0f && viewBox.height() > 0f) {
             w = viewBox.width();
             h = viewBox.height();
         }
@@ -65,10 +67,12 @@ public final class SvgRenderer {
         try (InputStream in = new FileInputStream(filePath)) {
             SVG svg = parseSvg(in);
             if (svg == null) return null;
-            float w = svg.getDocumentWidth();
-            float h = svg.getDocumentHeight();
+            float w = Float.isFinite(svg.getDocumentWidth()) ? svg.getDocumentWidth() : -1f;
+            float h = Float.isFinite(svg.getDocumentHeight()) ? svg.getDocumentHeight() : -1f;
             RectF vb = svg.getDocumentViewBox();
-            if ((w <= 0f || h <= 0f) && vb != null && vb.width() > 0f && vb.height() > 0f) {
+            if ((w <= 0f || h <= 0f) && vb != null
+                    && Float.isFinite(vb.width()) && Float.isFinite(vb.height())
+                    && vb.width() > 0f && vb.height() > 0f) {
                 w = vb.width();
                 h = vb.height();
             }
@@ -107,9 +111,14 @@ public final class SvgRenderer {
 
     /** Renders a thumbnail bitmap directly from buffered SVG/SVGZ bytes. */
     public static Bitmap decodeBytes(byte[] data, int maxSize) {
-        if (data == null || data.length == 0) return null;
+        return decodeBytes(data, maxSize, true);
+    }
+
+    /** Renders a thumbnail bitmap directly from buffered SVG/SVGZ bytes with optional checkerboard. */
+    public static Bitmap decodeBytes(byte[] data, int maxSize, boolean checkerboard) {
+        if (data == null || data.length == 0 || maxSize <= 0) return null;
         try (InputStream in = new ByteArrayInputStream(data)) {
-            return decodeStream(in, maxSize, maxSize, true);
+            return decodeStream(in, maxSize, maxSize, checkerboard);
         } catch (Throwable ignored) {
             return null;
         }
@@ -121,8 +130,8 @@ public final class SvgRenderer {
         try {
             SVG svg = parseSvg(rawStream);
             if (svg == null) return null;
-            float docW = svg.getDocumentWidth();
-            float docH = svg.getDocumentHeight();
+            float docW = Float.isFinite(svg.getDocumentWidth()) ? svg.getDocumentWidth() : -1f;
+            float docH = Float.isFinite(svg.getDocumentHeight()) ? svg.getDocumentHeight() : -1f;
             RectF viewBox = svg.getDocumentViewBox();
             if (viewBox == null && docW > 0f && docH > 0f) {
                 svg.setDocumentViewBox(0f, 0f, docW, docH);
@@ -140,6 +149,7 @@ public final class SvgRenderer {
             if (!checkerboard) return rendered;
             int squarePx = maxLongEdge <= 256 ? Math.max(6, w / 8) : Math.max(12, Math.min(w, h) / 24);
             Bitmap backed = ApkDrawableRenderer.onCheckerboard(rendered, squarePx);
+            if (backed == null || backed == rendered) return rendered;
             rendered.recycle();
             return backed;
         } catch (Throwable ignored) {

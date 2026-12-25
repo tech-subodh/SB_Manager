@@ -64,8 +64,19 @@ public class VectorImageViewerActivity extends BaseActivity {
     private ProgressBar progressViewer;
     private ViewPager2 imagePager;
 
+    private static final int MAX_CACHE_BYTES = (int) Math.min(
+            24L * 1024L * 1024L,
+            Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 10L));
+
     private final List<String> paths = new ArrayList<>();
     private final Map<String, MetaInfo> metaCache = new ConcurrentHashMap<>();
+    private final android.util.LruCache<String, Bitmap> bitmapCache =
+            new android.util.LruCache<>(MAX_CACHE_BYTES) {
+                @Override
+                protected int sizeOf(@NonNull String key, @NonNull Bitmap value) {
+                    return Math.max(1, value.getByteCount());
+                }
+            };
     private String overrideDisplayName;
     private PagerAdapter adapter;
 
@@ -129,6 +140,12 @@ public class VectorImageViewerActivity extends BaseActivity {
         btnToggleBg.setOnClickListener(v -> {
             bgIndex = (bgIndex + 1) % BG_COLORS.length;
             applyBackgroundTheme();
+            if (adapter != null) {
+                int cur = imagePager.getCurrentItem();
+                if (cur >= 0 && cur < paths.size() && isXmlGraphic(paths.get(cur))) {
+                    adapter.notifyItemChanged(cur);
+                }
+            }
         });
 
         paths.add(startPath);
@@ -147,6 +164,24 @@ public class VectorImageViewerActivity extends BaseActivity {
         if (scanSiblings && isRasterImage(startPath)) {
             scanSiblingImagesAsync(startPath);
         }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            synchronized (bitmapCache) {
+                bitmapCache.evictAll();
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        synchronized (bitmapCache) {
+            bitmapCache.evictAll();
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -264,11 +299,54 @@ public class VectorImageViewerActivity extends BaseActivity {
         return lower.endsWith(".xml") || lower.endsWith(".axml");
     }
 
+    private static Bitmap applyExifOrientation(String path, Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled()) return bitmap;
+        try {
+            int orientation = new androidx.exifinterface.media.ExifInterface(path)
+                    .getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                            androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL);
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            switch (orientation) {
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    m.postScale(-1, 1);
+                    break;
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180:
+                    m.postRotate(180);
+                    break;
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    m.postScale(1, -1);
+                    break;
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSPOSE:
+                    m.postRotate(90);
+                    m.postScale(-1, 1);
+                    break;
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90:
+                    m.postRotate(90);
+                    break;
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSVERSE:
+                    m.postRotate(270);
+                    m.postScale(-1, 1);
+                    break;
+                case androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270:
+                    m.postRotate(270);
+                    break;
+                default:
+                    return bitmap;
+            }
+            Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0,
+                    bitmap.getWidth(), bitmap.getHeight(), m, true);
+            if (rotated != bitmap) bitmap.recycle();
+            return rotated;
+        } catch (Throwable ignored) {
+            return bitmap;
+        }
+    }
+
     private final class PagerAdapter extends RecyclerView.Adapter<PagerAdapter.Holder> {
 
         final class Holder extends RecyclerView.ViewHolder {
             final ZoomableImageView imageView;
-            String boundPath;
+            String boundKey;
 
             Holder(@NonNull ZoomableImageView imageView) {
                 super(imageView);
@@ -287,18 +365,49 @@ public class VectorImageViewerActivity extends BaseActivity {
         }
 
         @Override
+        public void onViewRecycled(@NonNull Holder holder) {
+            holder.boundKey = null;
+            holder.imageView.setImageBitmap(null);
+            super.onViewRecycled(holder);
+        }
+
+        @Override
         public void onBindViewHolder(@NonNull Holder holder, int position) {
             String path = paths.get(position);
-            holder.boundPath = path;
+            boolean isXml = isXmlGraphic(path);
+            final int fallbackColor = BG_COLORS[bgIndex] == 0xFFFFFFFF ? Color.BLACK : Color.WHITE;
+            final String bgTag = isXml ? (":" + (fallbackColor == Color.BLACK ? "b" : "w")) : "";
+            final String requestKey = path + bgTag;
+            holder.boundKey = requestKey;
+
+            Bitmap cached;
+            synchronized (bitmapCache) {
+                cached = bitmapCache.get(requestKey);
+            }
+            if (cached != null && !cached.isRecycled()) {
+                holder.imageView.setImageBitmap(cached);
+                if (position == imagePager.getCurrentItem()) {
+                    progressViewer.setVisibility(View.GONE);
+                }
+                MetaInfo meta = metaCache.get(path);
+                if (meta != null && position == imagePager.getCurrentItem()) {
+                    tvMeta.setText(formatMeta(meta));
+                }
+                return;
+            }
+
             holder.imageView.setImageBitmap(null);
             if (position == imagePager.getCurrentItem()) {
                 progressViewer.setVisibility(View.VISIBLE);
             }
             AppExecutors.io().execute(() -> {
+                if (!requestKey.equals(holder.boundKey)) return;
                 Bitmap bm = null;
                 int iw = 0;
                 int ih = 0;
                 File file = new File(path);
+                long fileLen = file.length();
+                long fileMtime = file.lastModified();
                 try {
                     if (SvgRenderer.isSvgName(path)) {
                         int[] dims = SvgRenderer.measureFile(path);
@@ -307,10 +416,9 @@ public class VectorImageViewerActivity extends BaseActivity {
                             ih = dims[1];
                         }
                         bm = SvgRenderer.decodeViewerBitmap(path, MAX_VECTOR_PX);
-                    } else if (isXmlGraphic(path)) {
-                        XmlDrawable.setFallbackVectorColor(Color.WHITE);
+                    } else if (isXml) {
                         ApkDrawableRenderer.Result res = ApkDrawableRenderer.renderFile(
-                                getApplicationContext(), file, MAX_VECTOR_PX);
+                                getApplicationContext(), file, MAX_VECTOR_PX, fallbackColor);
                         if (res != null && res.ok()) {
                             iw = res.intrinsicWidth > 0 ? res.intrinsicWidth : 0;
                             ih = res.intrinsicHeight > 0 ? res.intrinsicHeight : 0;
@@ -323,36 +431,45 @@ public class VectorImageViewerActivity extends BaseActivity {
                         iw = Math.max(0, opts.outWidth);
                         ih = Math.max(0, opts.outHeight);
                         int sample = 1;
-                        while (Math.max(iw, ih) / sample > MAX_BITMAP_PX) {
+                        int largest = Math.max(iw, ih);
+                        while (largest / (sample * 2) >= MAX_BITMAP_PX && sample < 32) {
                             sample *= 2;
                         }
                         opts.inJustDecodeBounds = false;
                         opts.inSampleSize = sample;
                         bm = BitmapFactory.decodeFile(path, opts);
+                        bm = applyExifOrientation(path, bm);
                     }
                 } catch (Throwable ignored) {
                 }
-                if (bm != null && (iw <= 0 || ih <= 0)) {
-                    iw = bm.getWidth();
-                    ih = bm.getHeight();
+                if (bm != null && !bm.isRecycled()) {
+                    if (iw <= 0 || ih <= 0) {
+                        iw = bm.getWidth();
+                        ih = bm.getHeight();
+                    }
+                    synchronized (bitmapCache) {
+                        bitmapCache.put(requestKey, bm);
+                    }
                 }
-                MetaInfo meta = new MetaInfo(iw, ih, file.length(), file.lastModified());
+                MetaInfo meta = new MetaInfo(iw, ih, fileLen, fileMtime);
                 metaCache.put(path, meta);
                 final Bitmap finalBm = bm;
                 AppExecutors.runOnUiIfAlive(VectorImageViewerActivity.this, () -> {
-                    if (progressViewer != null) progressViewer.setVisibility(View.GONE);
-                    if (!path.equals(holder.boundPath)) {
-                        if (finalBm != null && !finalBm.isRecycled()) finalBm.recycle();
+                    int cur = imagePager.getCurrentItem();
+                    boolean isCurrent = cur >= 0 && cur < paths.size() && path.equals(paths.get(cur));
+                    if (isCurrent && progressViewer != null) {
+                        progressViewer.setVisibility(View.GONE);
+                    }
+                    if (!requestKey.equals(holder.boundKey)) {
                         return;
                     }
-                    if (finalBm != null) {
+                    if (finalBm != null && !finalBm.isRecycled()) {
                         holder.imageView.setImageBitmap(finalBm);
-                    } else {
+                    } else if (isCurrent) {
                         Toast.makeText(VectorImageViewerActivity.this,
                                 "Unable to preview image", Toast.LENGTH_SHORT).show();
                     }
-                    int cur = imagePager.getCurrentItem();
-                    if (cur >= 0 && cur < paths.size() && path.equals(paths.get(cur))) {
+                    if (isCurrent) {
                         tvMeta.setText(formatMeta(meta));
                     }
                 });

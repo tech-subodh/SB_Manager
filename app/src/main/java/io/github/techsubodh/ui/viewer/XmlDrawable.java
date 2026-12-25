@@ -64,6 +64,8 @@ public final class XmlDrawable extends Drawable {
     private final XmlNode root;
     private final DrawableResolver res;
     private final int depth;
+    private final int fallbackVectorColor;
+    private boolean usedFallbackColor;
     private int alpha = 255;
     private ColorFilter colorFilter;
     private int intrinsicWidth = -1;
@@ -73,19 +75,37 @@ public final class XmlDrawable extends Drawable {
         this.root = root;
         this.res = res;
         this.depth = depth;
+        this.fallbackVectorColor = res != null ? res.getFallbackVectorColor() : defaultFallbackVectorColor;
         measure();
+    }
+
+    /** Returns {@code true} if an unresolved color reference fell back during drawing. */
+    public boolean usedFallbackColor() {
+        return usedFallbackColor;
     }
 
     private void measure() {
         if (root == null) return;
         if ("vector".equals(root.tag)) {
-            intrinsicWidth = (int) res.dimensionPx(root.attr("width"), -1);
-            intrinsicHeight = (int) res.dimensionPx(root.attr("height"), -1);
+            float dw = res.dimensionPx(root.attr("width"), -1f);
+            float dh = res.dimensionPx(root.attr("height"), -1f);
+            float vw = res.number(root.attr("viewportWidth"), -1f);
+            float vh = res.number(root.attr("viewportHeight"), -1f);
+            if ((!Float.isFinite(dw) || dw <= 0f) && Float.isFinite(vw) && vw > 0f) {
+                dw = vw;
+            }
+            if ((!Float.isFinite(dh) || dh <= 0f) && Float.isFinite(vh) && vh > 0f) {
+                dh = vh;
+            }
+            intrinsicWidth = Float.isFinite(dw) && dw > 0f ? Math.max(1, Math.round(dw)) : -1;
+            intrinsicHeight = Float.isFinite(dh) && dh > 0f ? Math.max(1, Math.round(dh)) : -1;
         } else if ("shape".equals(root.tag)) {
             XmlNode size = root.first("size");
             if (size != null) {
-                intrinsicWidth = (int) res.dimensionPx(size.attr("width"), -1);
-                intrinsicHeight = (int) res.dimensionPx(size.attr("height"), -1);
+                float dw = res.dimensionPx(size.attr("width"), -1f);
+                float dh = res.dimensionPx(size.attr("height"), -1f);
+                intrinsicWidth = Float.isFinite(dw) && dw > 0f ? Math.max(1, Math.round(dw)) : -1;
+                intrinsicHeight = Float.isFinite(dh) && dh > 0f ? Math.max(1, Math.round(dh)) : -1;
             }
         }
     }
@@ -236,9 +256,9 @@ public final class XmlDrawable extends Drawable {
         GradientDrawable gd = new GradientDrawable();
         String shape = res.text(node.attr("shape", "rectangle"));
         int shapeType = GradientDrawable.RECTANGLE;
-        if ("oval".equals(shape)) shapeType = GradientDrawable.OVAL;
-        else if ("line".equals(shape)) shapeType = GradientDrawable.LINE;
-        else if ("ring".equals(shape)) shapeType = GradientDrawable.RING;
+        if ("oval".equals(shape) || "1".equals(shape)) shapeType = GradientDrawable.OVAL;
+        else if ("line".equals(shape) || "2".equals(shape)) shapeType = GradientDrawable.LINE;
+        else if ("ring".equals(shape) || "3".equals(shape)) shapeType = GradientDrawable.RING;
         gd.setShape(shapeType);
 
         XmlNode gradient = node.first("gradient");
@@ -258,19 +278,20 @@ public final class XmlDrawable extends Drawable {
             }
             float angle = res.number(gradient.attr("angle"), 0f);
             try {
-                gd.setOrientation(angleToOrientation(angle));
+                gd.setOrientation(angleToOrientation(Float.isFinite(angle) ? angle : 0f));
             } catch (Throwable ignored) {
             }
             String type = res.text(gradient.attr("type", "linear"));
-            if ("radial".equals(type)) {
+            if ("radial".equals(type) || "1".equals(type)) {
                 gd.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-                gd.setGradientRadius(res.dimensionPx(gradient.attr("gradientRadius"), 100f));
-                gd.setGradientCenter(res.number(gradient.attr("centerX"), 0.5f),
-                        res.number(gradient.attr("centerY"), 0.5f));
-            } else if ("sweep".equals(type)) {
+                float rad = res.dimensionPx(gradient.attr("gradientRadius"), 100f);
+                gd.setGradientRadius(Math.max(0.01f, Float.isFinite(rad) ? rad : 100f));
+                gd.setGradientCenter(res.fraction(gradient.attr("centerX"), 0.5f),
+                        res.fraction(gradient.attr("centerY"), 0.5f));
+            } else if ("sweep".equals(type) || "2".equals(type)) {
                 gd.setGradientType(GradientDrawable.SWEEP_GRADIENT);
-                gd.setGradientCenter(res.number(gradient.attr("centerX"), 0.5f),
-                        res.number(gradient.attr("centerY"), 0.5f));
+                gd.setGradientCenter(res.fraction(gradient.attr("centerX"), 0.5f),
+                        res.fraction(gradient.attr("centerY"), 0.5f));
             } else {
                 gd.setGradientType(GradientDrawable.LINEAR_GRADIENT);
             }
@@ -284,14 +305,14 @@ public final class XmlDrawable extends Drawable {
 
         XmlNode corners = node.first("corners");
         if (corners != null) {
-            float radius = res.dimensionPx(corners.attr("radius"), 0f);
+            float radius = Math.max(0f, res.dimensionPx(corners.attr("radius"), 0f));
             if (radius > 0) {
                 gd.setCornerRadius(radius);
             } else {
-                float tl = res.dimensionPx(corners.attr("topLeftRadius"), 0f);
-                float tr = res.dimensionPx(corners.attr("topRightRadius"), 0f);
-                float bl = res.dimensionPx(corners.attr("bottomLeftRadius"), 0f);
-                float br = res.dimensionPx(corners.attr("bottomRightRadius"), 0f);
+                float tl = Math.max(0f, res.dimensionPx(corners.attr("topLeftRadius"), 0f));
+                float tr = Math.max(0f, res.dimensionPx(corners.attr("topRightRadius"), 0f));
+                float bl = Math.max(0f, res.dimensionPx(corners.attr("bottomLeftRadius"), 0f));
+                float br = Math.max(0f, res.dimensionPx(corners.attr("bottomRightRadius"), 0f));
                 gd.setCornerRadii(new float[]{tl, tl, tr, tr, br, br, bl, bl});
             }
         }
@@ -432,7 +453,8 @@ public final class XmlDrawable extends Drawable {
 
     private void drawClip(Canvas canvas, Rect bounds, XmlNode node, int d) {
         float fraction = Math.max(0f, Math.min(1f, getLevel() / 10000f));
-        boolean horizontal = !"vertical".equals(res.text(node.attr("clipOrientation", "horizontal")));
+        String orient = res.text(node.attr("clipOrientation", "horizontal"));
+        boolean horizontal = !"vertical".equals(orient) && !"2".equals(orient);
         int save = canvas.save();
         Rect clip = new Rect(bounds);
         if (horizontal) clip.right = bounds.left + (int) (bounds.width() * fraction);
@@ -444,8 +466,8 @@ public final class XmlDrawable extends Drawable {
 
     private void drawScale(Canvas canvas, Rect bounds, XmlNode node, int d) {
         float fraction = Math.max(0f, Math.min(1f, getLevel() / 10000f));
-        float scaleX = res.number(node.attr("scaleWidth"), 1f);
-        float scaleY = res.number(node.attr("scaleHeight"), 1f);
+        float scaleX = res.fraction(node.attr("scaleWidth"), 1f);
+        float scaleY = res.fraction(node.attr("scaleHeight"), 1f);
         float sx = 1f - scaleX * (1f - fraction);
         float sy = 1f - scaleY * (1f - fraction);
         int save = canvas.save();
@@ -459,8 +481,8 @@ public final class XmlDrawable extends Drawable {
         float to = res.number(node.attr("toDegrees"), 360f);
         float level = Math.max(0f, Math.min(1f, getLevel() / 10000f));
         float angle = from + (to - from) * level;
-        float px = res.number(node.attr("pivotX"), 50f) / 100f * bounds.width();
-        float py = res.number(node.attr("pivotY"), 50f) / 100f * bounds.height();
+        float px = res.fraction(node.attr("pivotX"), 0.5f) * bounds.width();
+        float py = res.fraction(node.attr("pivotY"), 0.5f) * bounds.height();
         int save = canvas.save();
         canvas.rotate(angle, bounds.left + px, bounds.top + py);
         renderContent(canvas, bounds, node, d);
@@ -482,28 +504,56 @@ public final class XmlDrawable extends Drawable {
     }
 
     private void drawAdaptiveIcon(Canvas canvas, Rect bounds, XmlNode node, int d) {
-        for (String tag : new String[]{"background", "foreground", "monochrome"}) {
-            XmlNode layer = node.first(tag);
-            if (layer == null) continue;
-            if (!drawRef(canvas, bounds, layer.attr("drawable"), d)) {
-                for (XmlNode child : layer.children) renderNode(canvas, bounds, child, d + 1);
+        drawAdaptiveLayer(canvas, bounds, node.first("background"), d);
+        boolean hasForeground = drawAdaptiveLayer(canvas, bounds, node.first("foreground"), d);
+        if (!hasForeground) {
+            drawAdaptiveLayer(canvas, bounds, node.first("monochrome"), d);
+        }
+    }
+
+    private boolean drawAdaptiveLayer(Canvas canvas, Rect bounds, XmlNode layer, int d) {
+        if (layer == null) return false;
+        if (drawRef(canvas, bounds, layer.attr("drawable"), d)) return true;
+        boolean drew = false;
+        for (XmlNode child : layer.children) {
+            if ("attr".equals(child.tag)) {
+                for (XmlNode inner : child.children) {
+                    renderNode(canvas, bounds, inner, d + 1);
+                    drew = true;
+                }
+            } else {
+                renderNode(canvas, bounds, child, d + 1);
+                drew = true;
             }
         }
+        return drew;
     }
 
     private void renderContent(Canvas canvas, Rect bounds, XmlNode node, int d) {
         if (!drawRef(canvas, bounds, node.attr("drawable"), d)) {
-            for (XmlNode child : node.children) renderNode(canvas, bounds, child, d + 1);
+            for (XmlNode child : node.children) {
+                if ("attr".equals(child.tag)) {
+                    for (XmlNode inner : child.children) {
+                        renderNode(canvas, bounds, inner, d + 1);
+                    }
+                } else {
+                    renderNode(canvas, bounds, child, d + 1);
+                }
+            }
         }
     }
 
     // ------------------------------------------------------------------ vector
 
-    private static volatile int fallbackVectorColor = 0xFF000000;
+    private static volatile int defaultFallbackVectorColor = 0xFF000000;
 
-    /** Sets the fallback color used when a standalone vector path references an unresolved @color or ?attr. */
+    /** Sets the default fallback color used when no per-render color is provided. */
     public static void setFallbackVectorColor(int color) {
-        fallbackVectorColor = color;
+        defaultFallbackVectorColor = color;
+    }
+
+    static int getFallbackVectorColor() {
+        return defaultFallbackVectorColor;
     }
 
     private static boolean isExplicitTransparent(String raw) {
@@ -528,15 +578,21 @@ public final class XmlDrawable extends Drawable {
         return (s.startsWith("@") || s.startsWith("?")) && !isExplicitTransparent(s);
     }
 
+    private static int applyTintColor(int src, int tint) {
+        int a = Math.round(Color.alpha(src) * (Color.alpha(tint) / 255f));
+        return (Math.max(0, Math.min(255, a)) << 24) | (tint & 0x00FFFFFF);
+    }
+
     private void drawVector(Canvas canvas, Rect bounds, XmlNode node, int d) {
         float vw = res.number(node.attr("viewportWidth"), bounds.width());
         float vh = res.number(node.attr("viewportHeight"), bounds.height());
-        if (vw <= 0 || vh <= 0) return;
-        final float vectorAlpha = res.number(node.attr("alpha"), 1f);
+        if (!Float.isFinite(vw) || !Float.isFinite(vh) || vw <= 0 || vh <= 0) return;
+        float vectorAlpha = res.number(node.attr("alpha"), 1f);
+        if (!Float.isFinite(vectorAlpha)) vectorAlpha = 1f;
         String tintAttr = node.attr("tint");
         // Ignore unresolved tint references (?attr/... or 0x7f...) so concrete path colors remain intact.
         Integer tintObj = res.colorOrNull(tintAttr);
-        int tint = (tintObj != null && tintObj != Color.TRANSPARENT) ? tintObj : 0;
+        int tint = (tintObj != null && Color.alpha(tintObj) > 0) ? tintObj : 0;
         int save = canvas.save();
         canvas.translate(bounds.left, bounds.top);
         canvas.scale(bounds.width() / vw, bounds.height() / vh);
@@ -548,7 +604,7 @@ public final class XmlDrawable extends Drawable {
 
     private void drawVectorPart(Canvas canvas, XmlNode node, float vectorAlpha,
                                 int tint, int d) {
-        if (d > 12) return;
+        if (d > 12 || node == null) return;
         switch (node.tag) {
             case "group": {
                 int save = canvas.save();
@@ -556,11 +612,17 @@ public final class XmlDrawable extends Drawable {
                 float py = res.number(node.attr("pivotY"), 0f);
                 float tx = res.number(node.attr("translateX"), 0f);
                 float ty = res.number(node.attr("translateY"), 0f);
+                if (!Float.isFinite(px)) px = 0f;
+                if (!Float.isFinite(py)) py = 0f;
+                if (!Float.isFinite(tx)) tx = 0f;
+                if (!Float.isFinite(ty)) ty = 0f;
                 canvas.translate(tx, ty);
                 float rotation = res.number(node.attr("rotation"), 0f);
-                if (rotation != 0f) canvas.rotate(rotation, px, py);
+                if (Float.isFinite(rotation) && rotation != 0f) canvas.rotate(rotation, px, py);
                 float sx = res.number(node.attr("scaleX"), 1f);
                 float sy = res.number(node.attr("scaleY"), 1f);
+                if (!Float.isFinite(sx)) sx = 1f;
+                if (!Float.isFinite(sy)) sy = 1f;
                 if (sx != 1f || sy != 1f) canvas.scale(sx, sy, px, py);
                 for (XmlNode child : node.children) {
                     drawVectorPart(canvas, child, vectorAlpha, tint, d + 1);
@@ -577,6 +639,7 @@ public final class XmlDrawable extends Drawable {
                 drawVectorPath(canvas, node, vectorAlpha, tint);
                 break;
             case "gradient":
+            case "attr":
                 break;
             default:
                 for (XmlNode child : node.children) {
@@ -599,17 +662,23 @@ public final class XmlDrawable extends Drawable {
         }
         float global = Math.max(0f, Math.min(1f, vectorAlpha * (alpha / 255f)));
 
+        XmlNode fillGradient = node.firstOrInAttr("fillColor", "gradient");
+        XmlNode strokeGradient = node.firstOrInAttr("strokeColor", "gradient");
+
         String fillAttr = node.attr("fillColor");
         Integer fillObj = res.colorOrNull(fillAttr);
         boolean fillUnresolved = fillObj == null && isUnresolvedRef(fillAttr);
         int fill = fillObj != null ? fillObj : Color.TRANSPARENT;
         float fillAlpha = res.number(node.attr("fillAlpha"), 1f);
-        if (Float.isNaN(fillAlpha)) fillAlpha = 1f;
+        if (!Float.isFinite(fillAlpha)) fillAlpha = 1f;
         fillAlpha = Math.max(0f, Math.min(1f, fillAlpha));
-        if (tint != 0 && (fill != Color.TRANSPARENT || fillUnresolved)) {
-            fill = tint;
-        } else if (fillUnresolved && node.first("gradient") == null) {
-            fill = fallbackVectorColor;
+        if (fillGradient == null) {
+            if (tint != 0 && (fill != Color.TRANSPARENT || fillUnresolved)) {
+                fill = fillUnresolved ? tint : applyTintColor(fill, tint);
+            } else if (fillUnresolved) {
+                fill = fallbackVectorColor;
+                usedFallbackColor = true;
+            }
         }
 
         String strokeAttr = node.attr("strokeColor");
@@ -617,48 +686,121 @@ public final class XmlDrawable extends Drawable {
         boolean strokeUnresolved = strokeObj == null && isUnresolvedRef(strokeAttr);
         int stroke = strokeObj != null ? strokeObj : Color.TRANSPARENT;
         float strokeWidth = res.number(node.attr("strokeWidth"), 0f);
+        if (!Float.isFinite(strokeWidth)) strokeWidth = 0f;
         float strokeAlpha = res.number(node.attr("strokeAlpha"), 1f);
-        if (Float.isNaN(strokeAlpha)) strokeAlpha = 1f;
+        if (!Float.isFinite(strokeAlpha)) strokeAlpha = 1f;
         strokeAlpha = Math.max(0f, Math.min(1f, strokeAlpha));
-        if (strokeUnresolved && strokeWidth > 0) {
-            stroke = tint != 0 ? tint : fallbackVectorColor;
+        if (strokeGradient == null && strokeWidth > 0f) {
+            if (tint != 0 && (stroke != Color.TRANSPARENT || strokeUnresolved)) {
+                stroke = strokeUnresolved ? tint : applyTintColor(stroke, tint);
+            } else if (strokeUnresolved) {
+                stroke = fallbackVectorColor;
+                usedFallbackColor = true;
+            }
         }
 
-        if (fill != Color.TRANSPARENT || node.first("gradient") != null) {
+        if (Color.alpha(fill) > 0 || fillGradient != null) {
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setStyle(Paint.Style.FILL);
-            p.setColor(fill);
-            int computedAlpha = Math.round(Color.alpha(fill) * fillAlpha * global);
-            p.setAlpha(Math.max(0, Math.min(255, computedAlpha)));
-            applyShader(p, node.first("gradient"));
-            if (colorFilter != null) p.setColorFilter(colorFilter);
+            if (fillGradient != null) {
+                applyShader(p, fillGradient);
+                int computedAlpha = Math.round(255f * fillAlpha * global);
+                p.setAlpha(Math.max(0, Math.min(255, computedAlpha)));
+                if (colorFilter != null) {
+                    p.setColorFilter(colorFilter);
+                } else if (tint != 0) {
+                    p.setColorFilter(new android.graphics.PorterDuffColorFilter(
+                            tint, android.graphics.PorterDuff.Mode.SRC_IN));
+                }
+            } else {
+                p.setColor(fill);
+                int computedAlpha = Math.round(Color.alpha(fill) * fillAlpha * global);
+                p.setAlpha(Math.max(0, Math.min(255, computedAlpha)));
+                if (colorFilter != null) p.setColorFilter(colorFilter);
+            }
             canvas.drawPath(path, p);
         }
 
-        if (stroke != Color.TRANSPARENT && strokeWidth > 0) {
+        if ((Color.alpha(stroke) > 0 || strokeGradient != null) && strokeWidth > 0f) {
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(strokeWidth);
             p.setStrokeCap(capFor(res.text(node.attr("strokeLineCap", "butt"))));
             p.setStrokeJoin(joinFor(res.text(node.attr("strokeLineJoin", "miter"))));
-            p.setStrokeMiter(res.number(node.attr("strokeMiterLimit"), 4f));
-            if (tint != 0) stroke = tint;
-            p.setColor(stroke);
-            int computedAlpha = Math.round(Color.alpha(stroke) * strokeAlpha * global);
-            p.setAlpha(Math.max(0, Math.min(255, computedAlpha)));
-            applyShader(p, node.first("gradient"));
-            if (colorFilter != null) p.setColorFilter(colorFilter);
+            float miter = res.number(node.attr("strokeMiterLimit"), 4f);
+            p.setStrokeMiter(Float.isFinite(miter) && miter >= 0f ? miter : 4f);
+            if (strokeGradient != null) {
+                applyShader(p, strokeGradient);
+                int computedAlpha = Math.round(255f * strokeAlpha * global);
+                p.setAlpha(Math.max(0, Math.min(255, computedAlpha)));
+                if (colorFilter != null) {
+                    p.setColorFilter(colorFilter);
+                } else if (tint != 0) {
+                    p.setColorFilter(new android.graphics.PorterDuffColorFilter(
+                            tint, android.graphics.PorterDuff.Mode.SRC_IN));
+                }
+            } else {
+                p.setColor(stroke);
+                int computedAlpha = Math.round(Color.alpha(stroke) * strokeAlpha * global);
+                p.setAlpha(Math.max(0, Math.min(255, computedAlpha)));
+                if (colorFilter != null) p.setColorFilter(colorFilter);
+            }
             canvas.drawPath(path, p);
         }
     }
 
     private void applyShader(Paint paint, XmlNode grad) {
         if (grad == null) return;
-        int start = res.color(grad.attr("startColor"), Color.TRANSPARENT);
-        int end = res.color(grad.attr("endColor"), Color.TRANSPARENT);
-        String centerRaw = grad.attr("centerColor");
-        int[] colors = centerRaw == null ? new int[]{start, end}
-                : new int[]{start, res.color(centerRaw, start), end};
+        int[] colors = null;
+        float[] positions = null;
+        List<XmlNode> stops = grad.all("item");
+        if (!stops.isEmpty()) {
+            int n = stops.size();
+            int[] stopColors = new int[n];
+            float[] stopOffsets = new float[n];
+            int valid = 0;
+            for (int i = 0; i < n; i++) {
+                XmlNode item = stops.get(i);
+                Integer c = res.colorOrNull(item.attr("color"));
+                if (c == null) {
+                    if (!isUnresolvedRef(item.attr("color"))) continue;
+                    c = fallbackVectorColor;
+                    usedFallbackColor = true;
+                }
+                float off = res.number(item.attr("offset"), n > 1 ? (float) i / (n - 1) : 0f);
+                if (!Float.isFinite(off)) off = n > 1 ? (float) i / (n - 1) : 0f;
+                stopColors[valid] = c;
+                stopOffsets[valid] = Math.max(0f, Math.min(1f, off));
+                valid++;
+            }
+            if (valid == 1) {
+                colors = new int[]{stopColors[0], stopColors[0]};
+                positions = new float[]{0f, 1f};
+            } else if (valid >= 2) {
+                // Sort stops by offset (insertion sort for tiny arrays)
+                for (int i = 1; i < valid; i++) {
+                    float o = stopOffsets[i];
+                    int col = stopColors[i];
+                    int j = i - 1;
+                    while (j >= 0 && stopOffsets[j] > o) {
+                        stopOffsets[j + 1] = stopOffsets[j];
+                        stopColors[j + 1] = stopColors[j];
+                        j--;
+                    }
+                    stopOffsets[j + 1] = o;
+                    stopColors[j + 1] = col;
+                }
+                colors = java.util.Arrays.copyOf(stopColors, valid);
+                positions = java.util.Arrays.copyOf(stopOffsets, valid);
+            }
+        }
+        if (colors == null) {
+            int start = res.color(grad.attr("startColor"), Color.TRANSPARENT);
+            int end = res.color(grad.attr("endColor"), Color.TRANSPARENT);
+            String centerRaw = grad.attr("centerColor");
+            colors = centerRaw == null ? new int[]{start, end}
+                    : new int[]{start, res.color(centerRaw, start), end};
+        }
         float sx = res.number(grad.attr("startX"), 0f);
         float sy = res.number(grad.attr("startY"), 0f);
         float ex = res.number(grad.attr("endX"), 0f);
@@ -666,16 +808,17 @@ public final class XmlDrawable extends Drawable {
         float cx = res.number(grad.attr("centerX"), 0f);
         float cy = res.number(grad.attr("centerY"), 0f);
         float radius = res.number(grad.attr("gradientRadius"), 1f);
+        if (!Float.isFinite(radius) || radius <= 0.01f) radius = 1f;
         Shader.TileMode tile = tileFor(res.text(grad.attr("tileMode", "clamp")));
         String type = res.text(grad.attr("type", "linear"));
         try {
-            if ("radial".equals(type)) {
-                paint.setShader(new RadialGradient(cx, cy, Math.max(radius, 0.01f),
-                        colors, null, tile));
-            } else if ("sweep".equals(type)) {
-                paint.setShader(new SweepGradient(cx, cy, colors, null));
+            if ("radial".equals(type) || "1".equals(type)) {
+                paint.setShader(new RadialGradient(cx, cy, radius,
+                        colors, positions, tile));
+            } else if ("sweep".equals(type) || "2".equals(type)) {
+                paint.setShader(new SweepGradient(cx, cy, colors, positions));
             } else {
-                paint.setShader(new LinearGradient(sx, sy, ex, ey, colors, null, tile));
+                paint.setShader(new LinearGradient(sx, sy, ex, ey, colors, positions, tile));
             }
         } catch (Throwable ignored) {
         }

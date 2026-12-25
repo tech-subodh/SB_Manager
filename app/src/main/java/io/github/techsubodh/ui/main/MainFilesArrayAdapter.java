@@ -862,6 +862,26 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
     }
 
     @Override
+    public void onViewRecycled(@NonNull ViewHolder holder) {
+        if (holder.fileIconView != null) {
+            holder.fileIconView.setTag(null);
+            holder.fileIconView.setImageDrawable(null);
+        }
+        if (holder.appBadgeView != null) {
+            holder.appBadgeView.setTag(null);
+            holder.appBadgeView.setImageDrawable(null);
+            holder.appBadgeView.setVisibility(View.GONE);
+        }
+        if (holder.fileDateView != null) {
+            holder.fileDateView.setTag(null);
+        }
+        if (holder.symlinkArrowView != null) {
+            holder.symlinkArrowView.setTag(null);
+        }
+        super.onViewRecycled(holder);
+    }
+
+    @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         final View convertView = holder.itemView;
         // Point the row's gesture detector at this adapter before anything can

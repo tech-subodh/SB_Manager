@@ -612,9 +612,8 @@ public final class VectorMediaWorkflows {
                 if (isSvg) {
                     bm = SvgRenderer.decodeViewerBitmap(readable.getPath(), maxEdge);
                 } else {
-                    XmlDrawable.setFallbackVectorColor(0xFF000000);
                     ApkDrawableRenderer.Result res = ApkDrawableRenderer.renderFile(
-                            activity.getApplicationContext(), readable, maxEdge);
+                            activity.getApplicationContext(), readable, maxEdge, 0xFF000000);
                     if (res != null && res.ok()) {
                         exact = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
                         Canvas c = new Canvas(exact);

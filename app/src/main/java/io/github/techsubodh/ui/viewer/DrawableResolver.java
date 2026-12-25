@@ -56,16 +56,40 @@ final class DrawableResolver {
     private boolean tableTried;
     private List<ArchiveBrowseUtil.RawEntry> entries;
     private boolean entriesTried;
+    private final int maxBitmapPx;
+    private final int fallbackVectorColor;
     private final Map<String, Drawable> drawableCache = new HashMap<>();
 
     DrawableResolver(Context context, Resources res, Resources.Theme theme,
                      String pkg, File archive) {
+        this(context, res, theme, pkg, archive, 1024, XmlDrawable.getFallbackVectorColor(), null, null);
+    }
+
+    DrawableResolver(Context context, Resources res, Resources.Theme theme,
+                     String pkg, File archive, int maxBitmapPx, int fallbackVectorColor,
+                     TableBlock preloadedTable, List<ArchiveBrowseUtil.RawEntry> preloadedEntries) {
         this.context = context;
         this.res = res;
         this.theme = theme;
         this.pkg = pkg;
         this.archive = archive;
-        this.metrics = context.getResources().getDisplayMetrics();
+        this.maxBitmapPx = Math.max(32, maxBitmapPx);
+        this.fallbackVectorColor = fallbackVectorColor;
+        if (preloadedTable != null) {
+            this.table = preloadedTable;
+            this.tableTried = true;
+        }
+        if (preloadedEntries != null) {
+            this.entries = preloadedEntries;
+            this.entriesTried = true;
+        }
+        this.metrics = context != null && context.getResources() != null
+                ? context.getResources().getDisplayMetrics()
+                : Resources.getSystem().getDisplayMetrics();
+    }
+
+    int getFallbackVectorColor() {
+        return fallbackVectorColor;
     }
 
     // ---------------------------------------------------------------- literals
@@ -101,32 +125,58 @@ final class DrawableResolver {
         if (raw == null) return null;
         String s = raw.trim().toLowerCase(Locale.ROOT);
         try {
+            Float v;
             if (s.endsWith("dp") || s.endsWith("dip")) {
-                return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
+                v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
                         Float.parseFloat(s.substring(0, s.length() - (s.endsWith("dip") ? 3 : 2))),
                         currentMetrics());
-            }
-            if (s.endsWith("px")) return Float.parseFloat(s.substring(0, s.length() - 2));
-            if (s.endsWith("sp")) {
-                return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+            } else if (s.endsWith("px")) {
+                v = Float.parseFloat(s.substring(0, s.length() - 2));
+            } else if (s.endsWith("sp")) {
+                v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
                         Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
-            }
-            if (s.endsWith("pt")) {
-                return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_PT,
+            } else if (s.endsWith("pt")) {
+                v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_PT,
                         Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
-            }
-            if (s.endsWith("in")) {
-                return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_IN,
+            } else if (s.endsWith("in")) {
+                v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_IN,
                         Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
-            }
-            if (s.endsWith("mm")) {
-                return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM,
+            } else if (s.endsWith("mm")) {
+                v = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM,
                         Float.parseFloat(s.substring(0, s.length() - 2)), currentMetrics());
+            } else if (s.endsWith("%p")) {
+                v = Float.parseFloat(s.substring(0, s.length() - 2));
+            } else if (s.endsWith("%")) {
+                v = Float.parseFloat(s.substring(0, s.length() - 1));
+            } else {
+                v = Float.parseFloat(s);
             }
-            return Float.parseFloat(s);
+            return Float.isFinite(v) ? v : null;
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /** Parses a fraction attribute such as {@code "50%"} or {@code "0.8"} into a 0..1+ ratio. */
+    float fraction(String raw, float fallback) {
+        if (raw == null) return fallback;
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.endsWith("%p") || s.endsWith("%")) {
+            Float pct = parseNumber(s);
+            return pct != null ? pct / 100f : fallback;
+        }
+        Float n = parseNumber(s);
+        if (n != null) return n;
+        TypedValue tv = valueOf(raw, 0);
+        if (tv == null) return fallback;
+        if (tv.type == TypedValue.TYPE_FRACTION) {
+            return TypedValue.complexToFraction(tv.data, 1f, 1f);
+        }
+        if (tv.type == TypedValue.TYPE_FLOAT) {
+            float f = Float.intBitsToFloat(tv.data);
+            return Float.isFinite(f) ? f : fallback;
+        }
+        return fallback;
     }
 
     private final DisplayMetrics metrics() {
@@ -220,11 +270,7 @@ final class DrawableResolver {
         if (tableTried) return table;
         tableTried = true;
         if (archive == null) return null;
-        try (InputStream in = ArchiveBrowseUtil.openEntry(archive, "resources.arsc")) {
-            table = TableBlock.load(in);
-        } catch (Throwable ignored) {
-            table = null;
-        }
+        table = ApkDrawableRenderer.getCachedTable(archive);
         return table;
     }
 
@@ -566,8 +612,21 @@ final class DrawableResolver {
             }
         }
         try {
-            Bitmap bm = BitmapFactory.decodeByteArray(data, 0, data.length);
-            return bm == null ? null : new BitmapDrawable(context.getResources(), bm);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
+            int sample = 1;
+            int maxDim = Math.max(opts.outWidth, opts.outHeight);
+            while (maxDim / (sample * 2) >= maxBitmapPx) {
+                sample *= 2;
+            }
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sample;
+            Bitmap bm = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            if (bm == null) return null;
+            Resources targetRes = context != null ? context.getResources() : Resources.getSystem();
+            return new BitmapDrawable(targetRes, bm);
         } catch (Throwable ignored) {
             return null;
         }
@@ -588,11 +647,8 @@ final class DrawableResolver {
         if (entries == null) {
             if (entriesTried) return null;
             entriesTried = true;
-            try {
-                entries = ArchiveBrowseUtil.listEntries(archive);
-            } catch (Throwable ignored) {
-                return null;
-            }
+            entries = ApkDrawableRenderer.getCachedEntries(archive);
+            if (entries == null) return null;
         }
         String best = null;
         int bestScore = Integer.MIN_VALUE;

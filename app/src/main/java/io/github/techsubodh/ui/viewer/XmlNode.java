@@ -50,6 +50,21 @@ final class XmlNode {
         return null;
     }
 
+    /** Finds a child tag either directly or wrapped inside an {@code <aapt:attr name="...attrName">} element. */
+    XmlNode firstOrInAttr(String attrName, String childTag) {
+        XmlNode direct = first(childTag);
+        if (direct != null) return direct;
+        for (XmlNode c : children) {
+            if (!"attr".equals(c.tag)) continue;
+            String n = c.attr("name");
+            if (n != null && (attrName == null || n.equals(attrName) || n.endsWith(":" + attrName))) {
+                XmlNode inner = c.first(childTag);
+                if (inner != null) return inner;
+            }
+        }
+        return null;
+    }
+
     List<XmlNode> all(String childTag) {
         List<XmlNode> out = new ArrayList<>();
         for (XmlNode c : children) {
@@ -59,6 +74,7 @@ final class XmlNode {
     }
 
     static XmlNode parse(String xml) throws Exception {
+        if (xml == null || xml.isEmpty()) return null;
         XmlPullParser parser = Xml.newPullParser();
         try {
             // Be tolerant of hand written XML that forgot to declare xmlns:android.

@@ -29,6 +29,7 @@ final class VectorPath {
         while (true) {
             skipSeparators(data, pos);
             if (pos[0] >= len) break;
+            int loopStart = pos[0];
             char c = data.charAt(pos[0]);
             if (isCommand(c)) {
                 command = c;
@@ -250,6 +251,10 @@ final class VectorPath {
                 lastQx = cx;
                 lastQy = cy;
             }
+            if (pos[0] == loopStart) {
+                // Malformed non-command, non-number character: skip it to prevent an infinite loop.
+                pos[0]++;
+            }
         }
         return path;
     }
@@ -378,7 +383,8 @@ final class VectorPath {
         }
         if (start == pos[0] || !digit) return Float.NaN;
         try {
-            return Float.parseFloat(s.substring(start, pos[0]));
+            float v = Float.parseFloat(s.substring(start, pos[0]));
+            return Float.isFinite(v) ? v : Float.NaN;
         } catch (NumberFormatException e) {
             return Float.NaN;
         }

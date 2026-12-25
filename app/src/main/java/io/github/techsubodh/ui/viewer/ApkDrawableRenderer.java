@@ -19,7 +19,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.util.Log;
-import android.util.LruCache;
+import androidx.collection.LruCache;
 
 import com.apk.axml.aXMLDecoder;
 import com.reandroid.arsc.chunk.PackageBlock;
@@ -137,6 +137,18 @@ public final class ApkDrawableRenderer {
      */
     public static Result render(Context context, File archive, String entryPath,
                                 int targetPx) throws RenderException {
+        return render(context, archive, entryPath, targetPx, XmlDrawable.getFallbackVectorColor());
+    }
+
+    /**
+     * Renders a drawable XML with an explicit {@code fallbackVectorColor} for
+     * unresolved color/theme references, avoiding shared mutable static state.
+     */
+    public static Result render(Context context, File archive, String entryPath,
+                                int targetPx, int fallbackVectorColor) throws RenderException {
+        if (context == null || entryPath == null || entryPath.isEmpty()) {
+            throw new RenderException("Invalid drawable resource request.", null, null);
+        }
         synchronized (LOCK) {
             byte[] data = archive == null
                     ? readFileBytes(new File(entryPath), MAX_ENTRY_BYTES)
@@ -144,14 +156,23 @@ public final class ApkDrawableRenderer {
             if (data == null || data.length == 0) {
                 throw new RenderException("The resource is empty or unreadable.", null, null);
             }
-            return renderBytes(context, archive, entryPath, data, targetPx);
+            return renderBytes(context, archive, entryPath, data, targetPx, fallbackVectorColor);
         }
     }
 
     /** Renders a loose XML file (e.g. an extracted/decompiled drawable). */
     public static Result renderFile(Context context, File file, int targetPx)
             throws RenderException {
-        return render(context, null, file.getAbsolutePath(), targetPx);
+        return renderFile(context, file, targetPx, XmlDrawable.getFallbackVectorColor());
+    }
+
+    /** Renders a loose XML file with an explicit fallback vector color. */
+    public static Result renderFile(Context context, File file, int targetPx,
+                                    int fallbackVectorColor) throws RenderException {
+        if (file == null) {
+            throw new RenderException("The resource file is missing.", null, null);
+        }
+        return render(context, null, file.getAbsolutePath(), targetPx, fallbackVectorColor);
     }
 
     /**
@@ -193,6 +214,7 @@ public final class ApkDrawableRenderer {
      * staged files whose name no longer carries the res/ path.
      */
     public static boolean isDrawableXmlFile(File archive, String entryPath) {
+        if (entryPath == null || entryPath.isEmpty()) return false;
         try {
             byte[] data = archive == null
                     ? readFileBytes(new File(entryPath), 512 * 1024)
@@ -209,7 +231,8 @@ public final class ApkDrawableRenderer {
     // ------------------------------------------------------------------- render
 
     private static Result renderBytes(Context context, File archive, String entryPath,
-                                      byte[] data, int targetPx) throws RenderException {
+                                      byte[] data, int targetPx, int fallbackVectorColor)
+            throws RenderException {
         String xml = null;
         try {
             xml = decodeXml(data);
@@ -263,7 +286,11 @@ public final class ApkDrawableRenderer {
                     apkRes == null ? null : apkRes.res,
                     apkRes == null ? null : apkRes.theme,
                     apkRes == null ? null : apkRes.pkg,
-                    archive);
+                    archive,
+                    Math.max(32, Math.min(MAX_BITMAP, targetPx)),
+                    fallbackVectorColor,
+                    null,
+                    null);
             drawable = new XmlDrawable(root, resolver, 0);
             source = "XML renderer";
             if (note == null) {
@@ -322,9 +349,8 @@ public final class ApkDrawableRenderer {
             Throwable primaryErr = null;
             try {
                 primaryXml = new aXMLDecoder(new ByteArrayInputStream(data)).decodeAsString();
-                if (primaryXml != null && (primaryXml.contains("pathData")
-                        || primaryXml.contains("viewportWidth")
-                        || !primaryXml.contains("<vector"))) {
+                if (primaryXml != null && !primaryXml.trim().isEmpty()
+                        && !looksIncompleteDecodedXml(primaryXml)) {
                     return primaryXml;
                 }
             } catch (Throwable t) {
@@ -336,11 +362,14 @@ public final class ApkDrawableRenderer {
             try {
                 ResXmlDocument doc = new ResXmlDocument();
                 doc.readBytes(new ByteArrayInputStream(data));
-                return doc.serializeToXml();
+                String arscXml = doc.serializeToXml();
+                if (arscXml != null && !arscXml.trim().isEmpty()) {
+                    return arscXml;
+                }
             } catch (Throwable ignored) {
-                if (primaryXml != null) return primaryXml;
-                throw new Exception("Unable to decode binary XML", primaryErr);
             }
+            if (primaryXml != null && !primaryXml.trim().isEmpty()) return primaryXml;
+            throw new Exception("Unable to decode binary XML", primaryErr);
         }
         String s;
         if (data.length >= 2 && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xFE) {
@@ -446,7 +475,60 @@ public final class ApkDrawableRenderer {
         }
     }
 
+    private static boolean looksIncompleteDecodedXml(String xml) {
+        if (xml.contains("<0x")) return true;
+        if (xml.contains("<vector")) {
+            if (!xml.contains("viewportWidth") || !xml.contains("viewportHeight")) return true;
+            if (xml.contains("<path") && !xml.contains("pathData")) return true;
+        }
+        return false;
+    }
+
     private static final LruCache<String, ApkRes> RES_CACHE = new LruCache<>(6);
+    private static final LruCache<String, TableBlock> TABLE_CACHE = new LruCache<>(2);
+    private static final LruCache<String, java.util.List<ArchiveBrowseUtil.RawEntry>> ENTRY_LIST_CACHE = new LruCache<>(4);
+
+    static TableBlock getCachedTable(File archive) {
+        if (archive == null || !archive.isFile()) return null;
+        String key = archive.getAbsolutePath() + ":" + archive.lastModified() + ":" + archive.length();
+        synchronized (TABLE_CACHE) {
+            TableBlock cached = TABLE_CACHE.get(key);
+            if (cached != null) return cached;
+        }
+        TableBlock loaded = null;
+        try (InputStream in = ArchiveBrowseUtil.openEntry(archive, "resources.arsc")) {
+            loaded = TableBlock.load(in);
+        } catch (Throwable ignored) {
+            return null;
+        }
+        if (loaded != null) {
+            synchronized (TABLE_CACHE) {
+                TABLE_CACHE.put(key, loaded);
+            }
+        }
+        return loaded;
+    }
+
+    static java.util.List<ArchiveBrowseUtil.RawEntry> getCachedEntries(File archive) {
+        if (archive == null || !archive.isFile()) return null;
+        String key = archive.getAbsolutePath() + ":" + archive.lastModified() + ":" + archive.length();
+        synchronized (ENTRY_LIST_CACHE) {
+            java.util.List<ArchiveBrowseUtil.RawEntry> cached = ENTRY_LIST_CACHE.get(key);
+            if (cached != null) return cached;
+        }
+        java.util.List<ArchiveBrowseUtil.RawEntry> loaded;
+        try {
+            loaded = ArchiveBrowseUtil.listEntries(archive);
+        } catch (Throwable ignored) {
+            return null;
+        }
+        if (loaded != null) {
+            synchronized (ENTRY_LIST_CACHE) {
+                ENTRY_LIST_CACHE.put(key, loaded);
+            }
+        }
+        return loaded;
+    }
 
     private static ApkRes loadApkResources(Context context, File archive) {
         if (archive == null || !archive.isFile()) return null;
@@ -523,8 +605,9 @@ public final class ApkDrawableRenderer {
     }
 
     private static String guessPackageName(File archive) {
-        try (InputStream in = ArchiveBrowseUtil.openEntry(archive, "resources.arsc")) {
-            TableBlock table = TableBlock.load(in);
+        try {
+            TableBlock table = getCachedTable(archive);
+            if (table == null) return null;
             Iterator<PackageBlock> it = table.getPackages();
             while (it.hasNext()) {
                 String name = it.next().getName();
@@ -535,10 +618,16 @@ public final class ApkDrawableRenderer {
         return null;
     }
 
-    /** Drops cached Resources/arsc handles after an APK is modified. */
+    /** Drops cached Resources/arsc handles after an APK is modified or on memory pressure. */
     public static void clearCache() {
         synchronized (RES_CACHE) {
             RES_CACHE.evictAll();
+        }
+        synchronized (TABLE_CACHE) {
+            TABLE_CACHE.evictAll();
+        }
+        synchronized (ENTRY_LIST_CACHE) {
+            ENTRY_LIST_CACHE.evictAll();
         }
     }
 
@@ -546,7 +635,7 @@ public final class ApkDrawableRenderer {
 
     /** Draws the result at up to {@code targetPx} on each axis, preserving aspect. */
     public static Bitmap rasterize(Result result, int[] state, int level, int targetPx) {
-        if (result == null || result.drawable == null) return null;
+        if (result == null || result.drawable == null || targetPx <= 0) return null;
         synchronized (LOCK) {
             Drawable d = result.drawable;
             int iw = d.getIntrinsicWidth();
@@ -560,8 +649,8 @@ public final class ApkDrawableRenderer {
                 w = targetPx;
                 h = targetPx;
             }
-            w = Math.min(w, MAX_BITMAP);
-            h = Math.min(h, MAX_BITMAP);
+            w = Math.max(1, Math.min(w, MAX_BITMAP));
+            h = Math.max(1, Math.min(h, MAX_BITMAP));
             Bitmap bm;
             try {
                 bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -603,22 +692,27 @@ public final class ApkDrawableRenderer {
 
     /** Composites a transparent bitmap over a light/dark checkerboard. */
     public static Bitmap onCheckerboard(Bitmap source, int squarePx) {
-        if (source == null) return null;
+        if (source == null || source.isRecycled()) return null;
         int w = source.getWidth();
         int h = source.getHeight();
-        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(out);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int s = Math.max(2, squarePx);
-        for (int y = 0; y < h; y += s) {
-            for (int x = 0; x < w; x += s) {
-                boolean dark = ((x / s) + (y / s)) % 2 == 0;
-                p.setColor(dark ? 0xFFB9B9B9 : 0xFFE9E9E9);
-                c.drawRect(x, y, Math.min(x + s, w), Math.min(y + s, h), p);
+        if (w <= 0 || h <= 0) return source;
+        try {
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            int s = Math.max(2, squarePx);
+            for (int y = 0; y < h; y += s) {
+                for (int x = 0; x < w; x += s) {
+                    boolean dark = ((x / s) + (y / s)) % 2 == 0;
+                    p.setColor(dark ? 0xFFB9B9B9 : 0xFFE9E9E9);
+                    c.drawRect(x, y, Math.min(x + s, w), Math.min(y + s, h), p);
+                }
             }
+            c.drawBitmap(source, 0, 0, null);
+            return out;
+        } catch (OutOfMemoryError e) {
+            return source;
         }
-        c.drawBitmap(source, 0, 0, null);
-        return out;
     }
 
     /** Repeating tile used as the preview background. */
@@ -632,13 +726,15 @@ public final class ApkDrawableRenderer {
         p.setColor(0xFFB9B9B9);
         c.drawRect(0, 0, s, s, p);
         c.drawRect(s, s, s * 2, s * 2, p);
-        BitmapDrawable d = new BitmapDrawable(context.getResources(), tile);
+        Resources res = context != null ? context.getResources() : Resources.getSystem();
+        BitmapDrawable d = new BitmapDrawable(res, tile);
         d.setTileModeXY(Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
         return d;
     }
 
     /** Decodes an image entry from an archive (used for the non-XML thumbnail path). */
     public static Bitmap decodeImageEntry(File archive, String entryPath, int maxPx) {
+        if (maxPx <= 0) return null;
         byte[] data = readEntryBytes(archive, entryPath, 24 * 1024 * 1024);
         if (data == null) return null;
         try {
@@ -647,12 +743,25 @@ public final class ApkDrawableRenderer {
             BitmapFactory.decodeByteArray(data, 0, data.length, opts);
             if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
             int scale = 1;
-            while (opts.outWidth / scale > maxPx * 2 && opts.outHeight / scale > maxPx * 2) {
+            int maxDim = Math.max(opts.outWidth, opts.outHeight);
+            while (maxDim / (scale * 2) >= maxPx) {
                 scale *= 2;
             }
             opts.inJustDecodeBounds = false;
             opts.inSampleSize = scale;
-            return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            Bitmap decoded = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            if (decoded == null) return null;
+            int dw = decoded.getWidth();
+            int dh = decoded.getHeight();
+            if (Math.max(dw, dh) > maxPx) {
+                float r = maxPx / (float) Math.max(dw, dh);
+                Bitmap scaled = Bitmap.createScaledBitmap(decoded,
+                        Math.max(1, Math.round(dw * r)),
+                        Math.max(1, Math.round(dh * r)), true);
+                if (scaled != decoded) decoded.recycle();
+                return scaled;
+            }
+            return decoded;
         } catch (Throwable t) {
             return null;
         }

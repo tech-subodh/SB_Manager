@@ -120,10 +120,16 @@ public class FileIconLoader {
                 return t;
             });
     private static final Object STATS_LOCK = new Object();
-    private static final SyncCache<Drawable> iconCache = new SyncCache<>(300);
-    private static final SyncCache<Drawable> badgeCache = new SyncCache<>(500);
+    private static final int MAX_ICON_CACHE_BYTES = (int) Math.min(
+            12L * 1024L * 1024L,
+            Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 12L));
+    private static final int MAX_ZIP_THUMB_CACHE_BYTES = (int) Math.min(
+            8L * 1024L * 1024L,
+            Math.max(2L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 16L));
+    private static final SyncDrawableCache iconCache = new SyncDrawableCache(MAX_ICON_CACHE_BYTES);
+    private static final SyncCache<Drawable> badgeCache = new SyncCache<>(300);
     /** Rendered thumbnails for entries inside archives (images + drawable XMLs). */
-    private static final SyncCache<Drawable> zipThumbCache = new SyncCache<>(400);
+    private static final SyncDrawableCache zipThumbCache = new SyncDrawableCache(MAX_ZIP_THUMB_CACHE_BYTES);
     private static final SyncCache<String> pkgNameCache = new SyncCache<>(500);
     private static final SyncCache<Long> mtimeCache = new SyncCache<>(400);
     private static final SyncCache<Long> sizeCache = new SyncCache<>(400);
@@ -186,8 +192,53 @@ public class FileIconLoader {
     public static void trimMemory() {
         iconCache.clear();
         zipThumbCache.clear();
+        badgeCache.clear();
         osMetaCache.clear();
         io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer.trimCache();
+        io.github.techsubodh.ui.viewer.ApkDrawableRenderer.clearCache();
+        io.github.techsubodh.ui.editor.PickerIconLoader.trimMemory();
+    }
+
+    /** Thread-safe byte-bounded LRU cache for Drawables that skips recycled bitmaps. */
+    private static final class SyncDrawableCache {
+        private final LruCache<String, Drawable> cache;
+        SyncDrawableCache(int maxBytes) {
+            cache = new LruCache<>(maxBytes) {
+                @Override
+                protected int sizeOf(String key, Drawable value) {
+                    if (value instanceof BitmapDrawable bd) {
+                        Bitmap b = bd.getBitmap();
+                        if (b != null && !b.isRecycled()) return Math.max(1, b.getByteCount());
+                    }
+                    return 1024;
+                }
+            };
+        }
+        Drawable get(String key) {
+            if (key == null) return null;
+            synchronized (cache) {
+                Drawable d = cache.get(key);
+                if (d instanceof BitmapDrawable bd) {
+                    Bitmap b = bd.getBitmap();
+                    if (b == null || b.isRecycled()) {
+                        cache.remove(key);
+                        return null;
+                    }
+                }
+                return d;
+            }
+        }
+        void put(String key, Drawable value) {
+            if (key == null || value == null) return;
+            synchronized (cache) {
+                cache.put(key, value);
+            }
+        }
+        void clear() {
+            synchronized (cache) {
+                cache.evictAll();
+            }
+        }
     }
 
     /** android.util.LruCache is not thread safe and rows bind on the UI thread
@@ -271,6 +322,7 @@ public class FileIconLoader {
     private final Map<String, String> permMemo = new ConcurrentHashMap<>();
     /** Per-listing memo of resolved icons, so classification runs once per path. */
     private final Map<String, Drawable> iconMemo = new ConcurrentHashMap<>();
+    private int thumbPx = THUMB_RENDER_PX;
     private int loaderThemeVersion;
     private volatile boolean cancelled = false;
 
@@ -412,9 +464,15 @@ public class FileIconLoader {
 
     /** Refreshes display prefs (scale, date format, permissions) after Settings edits. */
     public void reloadDisplayPrefs() {
-        this.dateTextSize = UiPrefs.dateSize(UiPrefs.getScale(context));
+        int scale = UiPrefs.getScale(context);
+        this.dateTextSize = UiPrefs.dateSize(scale);
         this.dateTextSizePx = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
                 this.dateTextSize, context.getResources().getDisplayMetrics()));
+        int nextThumbPx = Math.max(64, Math.min(160, UiPrefs.iconDp(context, scale)));
+        if (nextThumbPx != this.thumbPx) {
+            this.thumbPx = nextThumbPx;
+            iconMemo.clear();
+        }
         this.datePattern = UiPrefs.getDatePattern(context);
         boolean nextShowPerms = UiPrefs.showFilePermissions(context);
         if (nextShowPerms != this.showPerms) {
@@ -542,52 +600,78 @@ public class FileIconLoader {
             fileIconView.setTag(null);
             return;
         }
-        if (zipEntry.getSize() <= 0 || zipEntry.getSize() > MAX_ZIP_THUMB_BYTES) {
+        long entrySize = zipEntry.getSize();
+        if (entrySize == 0 || entrySize > MAX_ZIP_THUMB_BYTES) {
             fileIconView.setTag(null);
             return;
         }
-        String key = "zip:" + zip.getAbsolutePath() + "!" + fullPath + ":" + zip.lastModified();
+        final int targetPx = this.thumbPx;
+        final boolean isDark = cachedIconDark;
+        final boolean isXmlDrawable = ApkDrawableRenderer.isDrawableXmlPath(fullPath);
+        String key = "zip:" + zip.getAbsolutePath() + "!" + fullPath + ":" + zip.lastModified()
+                + ":" + zip.length() + ":" + targetPx + (isXmlDrawable ? (isDark ? ":d" : ":l") : "");
         Drawable cached = zipThumbCache.get(key);
         if (cached != null) {
             fileIconView.setTag(null);
-            fileIconView.setImageDrawable(cached);
+            fileIconView.setImageDrawable(cloneForView(cached));
             return;
         }
+        final Drawable fallback = fileIconView.getDrawable();
         fileIconView.setTag(key);
-        int themeAtStart = iconThemeVersion;
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         iconLoaderService.execute(() -> {
-            if (!key.equals(fileIconView.getTag())) return;
-            Drawable result = loadZipEntryDrawable(zip, fullPath);
-            if (result == null) result = cachedImageIcon;
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !key.equals(iv.getTag())) {
+                return;
+            }
+            Drawable result = loadZipEntryDrawable(zip, fullPath, targetPx, isDark);
+            if (result == null) {
+                if (isXmlDrawable) {
+                    if (fallback != null && iconThemeVersion == themeAtStart) {
+                        zipThumbCache.put(key, fallback);
+                    }
+                    return;
+                }
+                result = cachedImageIcon;
+            }
+            if (cancelled || iconThemeVersion != themeAtStart) return;
             final Drawable finalResult = result;
-            if (iconThemeVersion != themeAtStart) return;
             zipThumbCache.put(key, finalResult);
             AppExecutors.runOnUiIfAlive(context, () -> {
-                if (iconThemeVersion != themeAtStart) return;
-                if (key.equals(fileIconView.getTag())) fileIconView.setImageDrawable(finalResult);
+                ImageView target = viewRef.get();
+                if (cancelled || target == null || iconThemeVersion != themeAtStart) return;
+                if (key.equals(target.getTag())) {
+                    target.setImageDrawable(cloneForView(finalResult));
+                }
             });
         });
     }
 
-    private Drawable loadZipEntryDrawable(File zip, String fullPath) {
+    private Drawable loadZipEntryDrawable(File zip, String fullPath, int targetPx, boolean isDark) {
         String lower = fullPath.toLowerCase(Locale.ROOT);
         String ext = "." + FilenameUtils.getExtension(lower);
         try {
             if (FileUtils.matchExt(ext, FileUtils.IMAGE_EXTS)) {
-                Bitmap bm = decodeZipBitmap(zip, fullPath);
+                Bitmap bm = decodeZipBitmap(zip, fullPath, targetPx);
                 return bm != null ? new BitmapDrawable(context.getResources(), bm) : null;
             }
+            int fallbackColor = isDark ? 0xFFFFFFFF : 0xFF000000;
             // Compiled (binary AXML) drawables must be inflated through the APK's
             // own resource table - see ApkDrawableRenderer for why the old
             // "decode to text + Drawable.createFromXml" approach never worked.
             ApkDrawableRenderer.Result result =
-                    ApkDrawableRenderer.render(context, zip, fullPath, THUMB_RENDER_PX);
-            Bitmap rendered = ApkDrawableRenderer.rasterize(result, null, 0, THUMB_RENDER_PX);
-            if (rendered == null) return null;
+                    ApkDrawableRenderer.render(context, zip, fullPath, targetPx, fallbackColor);
+            Bitmap rendered = ApkDrawableRenderer.rasterize(result, null, 0, targetPx);
+            if (rendered == null || rendered.isRecycled()) return null;
             // A checkerboard keeps white/black artwork visible in every theme.
             Bitmap composited = ApkDrawableRenderer.onCheckerboard(rendered,
                     Math.max(6, rendered.getWidth() / 8));
-            return new BitmapDrawable(context.getResources(), composited);
+            if (composited != null && composited != rendered) {
+                rendered.recycle();
+                return new BitmapDrawable(context.getResources(), composited);
+            }
+            return new BitmapDrawable(context.getResources(), rendered);
         } catch (Throwable t) {
             return null;
         }
@@ -608,30 +692,46 @@ public class FileIconLoader {
         return baos.toByteArray();
     }
 
-    private static Bitmap decodeZipBitmap(File zip, String entryPath) {
+    private static Bitmap decodeZipBitmap(File zip, String entryPath, int targetPx) {
+        int safeTarget = Math.max(32, targetPx);
         if (SvgRenderer.isSvgName(entryPath)) {
-            return SvgRenderer.decodeBytes(readZipEntry(zip, entryPath), THUMB_RENDER_PX);
+            return SvgRenderer.decodeBytes(readZipEntry(zip, entryPath), safeTarget, true);
         }
         try (InputStream in = ArchiveBrowseUtil.openEntry(zip, entryPath)) {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeStream(in, null, options);
             if (options.outWidth <= 0 || options.outHeight <= 0) return null;
-            int width = options.outWidth;
-            int height = options.outHeight;
+            int largest = Math.max(options.outWidth, options.outHeight);
             int scale = 1;
-            while (width / 2 >= 128 && height / 2 >= 128) {
-                width /= 2;
-                height /= 2;
+            while (largest / (scale * 2) >= safeTarget) {
                 scale *= 2;
             }
             try (InputStream in2 = ArchiveBrowseUtil.openEntry(zip, entryPath)) {
                 options.inSampleSize = scale;
                 options.inJustDecodeBounds = false;
-                return BitmapFactory.decodeStream(in2, null, options);
+                return scaleToMaxPx(BitmapFactory.decodeStream(in2, null, options), safeTarget);
             }
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private static Bitmap scaleToMaxPx(Bitmap decoded, int maxPx) {
+        if (decoded == null || decoded.isRecycled() || maxPx <= 0) return decoded;
+        int w = decoded.getWidth();
+        int h = decoded.getHeight();
+        int largest = Math.max(w, h);
+        if (largest <= maxPx) return decoded;
+        float ratio = maxPx / (float) largest;
+        int tw = Math.max(1, Math.round(w * ratio));
+        int th = Math.max(1, Math.round(h * ratio));
+        try {
+            Bitmap scaled = Bitmap.createScaledBitmap(decoded, tw, th, true);
+            if (scaled != decoded) decoded.recycle();
+            return scaled;
+        } catch (OutOfMemoryError e) {
+            return decoded;
         }
     }
 
@@ -1733,16 +1833,20 @@ public class FileIconLoader {
         if (!maybeApp && !splitCandidate) return;
 
         badgeView.setTag(tag);
+        final java.lang.ref.WeakReference<ImageView> badgeRef = new java.lang.ref.WeakReference<>(badgeView);
         badgeHandler.postDelayed(() -> {
-            if (!tag.equals(badgeView.getTag())) return;
+            ImageView bv = badgeRef.get();
+            if (cancelled || bv == null || !tag.equals(bv.getTag())) return;
             iconLoaderService.execute(() -> {
-                if (!tag.equals(badgeView.getTag())) return;
+                ImageView iv = badgeRef.get();
+                if (cancelled || iv == null || !tag.equals(iv.getTag())) return;
                 try {
                     String targetPkg = pkgNameCache.get(tag);
                     if (targetPkg == null) {
                         targetPkg = resolvePackageName(file, listedDir);
                         pkgNameCache.put(tag, targetPkg != null ? targetPkg : "");
                     }
+                    if (cancelled) return;
                     if (targetPkg == null || targetPkg.isEmpty()) {
                         if (splitCandidate && file.isFile()) {
                             String key = "split:" + tag;
@@ -1754,12 +1858,13 @@ public class FileIconLoader {
                                     if (icon != null) badgeCache.put(key, icon);
                                 }
                             }
-                            if (icon != null) {
+                            if (icon != null && !cancelled) {
                                 final Drawable finalIcon = icon;
                                 AppExecutors.runOnUiIfAlive(context, () -> {
-                                    if (tag.equals(badgeView.getTag())) {
-                                        badgeView.setImageDrawable(finalIcon);
-                                        badgeView.setVisibility(View.VISIBLE);
+                                    ImageView target = badgeRef.get();
+                                    if (!cancelled && target != null && tag.equals(target.getTag())) {
+                                        target.setImageDrawable(finalIcon);
+                                        target.setVisibility(View.VISIBLE);
                                     }
                                 });
                             }
@@ -1776,12 +1881,13 @@ public class FileIconLoader {
                             if (icon != null) badgeCache.put(key, icon);
                         }
                     }
-                    if (icon != null) {
+                    if (icon != null && !cancelled) {
                         final Drawable finalIcon = icon;
                         AppExecutors.runOnUiIfAlive(context, () -> {
-                            if (tag.equals(badgeView.getTag())) {
-                                badgeView.setImageDrawable(finalIcon);
-                                badgeView.setVisibility(View.VISIBLE);
+                            ImageView target = badgeRef.get();
+                            if (!cancelled && target != null && tag.equals(target.getTag())) {
+                                target.setImageDrawable(finalIcon);
+                                target.setVisibility(View.VISIBLE);
                             }
                         });
                     }
@@ -1885,9 +1991,17 @@ public class FileIconLoader {
         setupNonFolderIconView(path, fileIconView);
     }
 
+    private String thumbCacheKey(String path) {
+        if (path == null) return "";
+        long[] meta = metaMemo.get(path);
+        long size = meta != null ? meta[1] : -1L;
+        long mtime = meta != null ? meta[2] : -1L;
+        return path + ":" + mtime + ":" + size + ":" + thumbPx + ":" + (cachedIconDark ? "d" : "l");
+    }
+
     private void setupNonFolderIconView(String path, ImageView fileIconView) {
         if (!isInZip) {
-            Drawable cached = iconCache.get(path);
+            Drawable cached = iconCache.get(thumbCacheKey(path));
             if (cached != null) {
                 fileIconView.setImageDrawable(cloneForView(cached));
                 return;
@@ -1966,17 +2080,18 @@ public class FileIconLoader {
             Drawable codeDrawable = codeSpec != null ? cachedCodeIcons.get(codeSpec) : null;
             if (codeDrawable != null) {
                 resolved = codeDrawable;
-                if (loadContent && !isInZip && ".xml".equals(ext) && path != null) {
+                if (loadContent && !isInZip && (".xml".equals(ext) || ".axml".equals(ext)) && path != null) {
                     Drawable vecHit = loadVectorXmlThumbnailAsync(path, fileIconView, codeDrawable);
                     if (vecHit != null) {
                         resolved = vecHit;
                     } else {
                         String resolvedPath = resolveAccessiblePath(path);
                         long[] xmlMeta = metaMemo.get(path);
+                        long xmlSize = xmlMeta != null ? xmlMeta[1] : -1L;
                         long xmlMtime = xmlMeta != null ? xmlMeta[2] : 0L;
                         String sniffed = xmlMtime > 0L
                                 ? io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                                        .peekSniffedRoot(resolvedPath, xmlMtime)
+                                        .peekSniffedRoot(resolvedPath, xmlMtime, xmlSize)
                                 : null;
                         if (!"".equals(sniffed)) {
                             // Do not memoize the fallback blue XML icon while the
@@ -2029,20 +2144,24 @@ public class FileIconLoader {
     }
 
     private void loadMagicOrElfIconAsync(String path, ImageView fileIconView) {
-        fileIconView.setTag(path);
-        int themeAtStart = iconThemeVersion;
+        final String cacheKey = thumbCacheKey(path);
+        fileIconView.setTag(cacheKey);
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         iconLoaderService.execute(() -> {
-            if (!path.equals(fileIconView.getTag())) return;
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !cacheKey.equals(iv.getTag())) return;
             try {
                 Drawable magicIcon = probeMagicBytes(path);
                 // Probed result is theme art; a mid-load theme change must not
                 // re-poison the invalidated cache or the row.
-                if (magicIcon == null || iconThemeVersion != themeAtStart) return;
+                if (magicIcon == null || cancelled || iconThemeVersion != themeAtStart) return;
                 iconMemo.put(path, magicIcon);
-                iconCache.put(path, magicIcon);
+                iconCache.put(cacheKey, magicIcon);
                 AppExecutors.runOnUiIfAlive(context, () -> {
-                    if (iconThemeVersion != themeAtStart) return;
-                    if (path.equals(fileIconView.getTag())) fileIconView.setImageDrawable(magicIcon);
+                    ImageView target = viewRef.get();
+                    if (cancelled || target == null || iconThemeVersion != themeAtStart) return;
+                    if (cacheKey.equals(target.getTag())) target.setImageDrawable(cloneForView(magicIcon));
                 });
             } catch (Exception ignored) {}
         });
@@ -2135,24 +2254,28 @@ public class FileIconLoader {
     }
 
     private void loadApkIconAsync(String path, ImageView fileIconView) {
-        fileIconView.setTag(path);
-        int themeAtStart = iconThemeVersion;
+        final String cacheKey = thumbCacheKey(path);
+        fileIconView.setTag(cacheKey);
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         iconLoaderService.execute(() -> {
-            if (!path.equals(fileIconView.getTag())) return;
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !cacheKey.equals(iv.getTag())) return;
             try {
-                Drawable icon = iconCache.get(path);
+                Drawable icon = iconCache.get(cacheKey);
                 if (icon == null) {
                     icon = ApkIconHelper.getApkIcon(context, path);
-                    if (icon != null && iconThemeVersion == themeAtStart) {
-                        iconCache.put(path, icon);
+                    if (icon != null && !cancelled && iconThemeVersion == themeAtStart) {
+                        iconCache.put(cacheKey, icon);
                     }
                 }
-                if (icon != null && iconThemeVersion == themeAtStart) {
+                if (icon != null && !cancelled && iconThemeVersion == themeAtStart) {
                     final Drawable finalIcon = icon;
                     AppExecutors.runOnUiIfAlive(context, () -> {
-                        if (iconThemeVersion != themeAtStart) return;
-                        if (path.equals(fileIconView.getTag())) {
-                            fileIconView.setImageDrawable(cloneForView(finalIcon));
+                        ImageView target = viewRef.get();
+                        if (cancelled || target == null || iconThemeVersion != themeAtStart) return;
+                        if (cacheKey.equals(target.getTag())) {
+                            target.setImageDrawable(cloneForView(finalIcon));
                         }
                     });
                 }
@@ -2171,37 +2294,33 @@ public class FileIconLoader {
      */
     private Drawable loadSplitApkCompositeIconAsync(String path, ImageView fileIconView) {
         String resolvedPath = resolveAccessiblePath(path);
-        File src = new File(resolvedPath);
-        long mtime = 0L;
-        long size = 0L;
-        try {
-            if (src.isFile()) {
-                mtime = src.lastModified();
-                size = src.length();
-            }
-        } catch (Exception ignored) {
-        }
-        final String key = "split_comp:" + resolvedPath + "|" + mtime + "|" + size;
+        long[] meta = metaMemo.get(path);
+        long mtime = meta != null ? meta[2] : -1L;
+        long size = meta != null ? meta[1] : -1L;
+        final String key = "split_comp:" + resolvedPath + "|" + mtime + "|" + size + "|" + thumbPx;
         Drawable cached = iconCache.get(key);
         if (cached != null) {
             fileIconView.setTag(null);
             return cloneForView(cached);
         }
         fileIconView.setTag(key);
-        int themeAtStart = iconThemeVersion;
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         iconLoaderService.execute(() -> {
-            if (!key.equals(fileIconView.getTag())) return;
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !key.equals(iv.getTag())) return;
             try {
                 Drawable rawAppIcon = ApkIconHelper.getApkIcon(context, resolvedPath);
-                if (rawAppIcon == null || iconThemeVersion != themeAtStart) return;
+                if (rawAppIcon == null || cancelled || iconThemeVersion != themeAtStart) return;
                 Drawable composite = composeSplitApkIcon(rawAppIcon);
-                if (composite != null && iconThemeVersion == themeAtStart) {
+                if (composite != null && !cancelled && iconThemeVersion == themeAtStart) {
                     iconCache.put(key, composite);
                     final Drawable finalComposite = composite;
                     AppExecutors.runOnUiIfAlive(context, () -> {
-                        if (iconThemeVersion != themeAtStart) return;
-                        if (key.equals(fileIconView.getTag())) {
-                            fileIconView.setImageDrawable(cloneForView(finalComposite));
+                        ImageView target = viewRef.get();
+                        if (cancelled || target == null || iconThemeVersion != themeAtStart) return;
+                        if (key.equals(target.getTag())) {
+                            target.setImageDrawable(cloneForView(finalComposite));
                         }
                     });
                 }
@@ -2273,28 +2392,39 @@ public class FileIconLoader {
     }
 
     private void loadThumbnailAsync(String path, ImageView fileIconView, boolean isVideo) {
-        fileIconView.setTag(path);
-        int themeAtStart = iconThemeVersion;
+        final String cacheKey = thumbCacheKey(path);
+        final int targetPx = this.thumbPx;
+        fileIconView.setTag(cacheKey);
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         iconLoaderService.execute(() -> {
-            if (!path.equals(fileIconView.getTag())) return;
-            Bitmap bitmap = isVideo ? loadVideoThumbnail(path) : loadImageThumbnail(path);
-            if (bitmap != null) {
-                if (!path.equals(fileIconView.getTag())) return;
-                applyLoadedThumbnail(path, fileIconView,
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !cacheKey.equals(iv.getTag())) return;
+            Bitmap bitmap = isVideo ? loadVideoThumbnail(path, targetPx) : loadImageThumbnail(path, targetPx);
+            if (bitmap != null && !bitmap.isRecycled()) {
+                ImageView check = viewRef.get();
+                if (cancelled || check == null || !cacheKey.equals(check.getTag())) {
+                    // Still cache if valid theme so a later rebind hits cache immediately.
+                    if (!cancelled && iconThemeVersion == themeAtStart) {
+                        iconCache.put(cacheKey, new BitmapDrawable(context.getResources(), bitmap));
+                    }
+                    return;
+                }
+                applyLoadedThumbnail(cacheKey, viewRef,
                         new BitmapDrawable(context.getResources(), bitmap), themeAtStart);
-            } else if (!isVideo && iconThemeVersion == themeAtStart) {
+            } else if (!isVideo && !cancelled && iconThemeVersion == themeAtStart) {
                 // If an image (like a WhatsApp animated sticker .webp) failed decode,
                 // check if it is actually a zip/lottie container or special package
                 try {
                     String resolved = resolveAccessiblePath(path);
                     File f = new File(resolved);
                     if (StickerUtil.isLottieSticker(f)) {
-                        Bitmap stickerBm = StickerUtil.renderThumbnailBitmap(f, 160);
-                        applyLoadedThumbnail(path, fileIconView, stickerBm != null
+                        Bitmap stickerBm = StickerUtil.renderThumbnailBitmap(f, targetPx);
+                        applyLoadedThumbnail(cacheKey, viewRef, stickerBm != null
                                 ? new BitmapDrawable(context.getResources(), stickerBm)
                                 : cachedStickerIcon, themeAtStart);
                     } else if (isZipFileFormat(path)) {
-                        applyLoadedThumbnail(path, fileIconView, cachedArchiveIcon, themeAtStart);
+                        applyLoadedThumbnail(cacheKey, viewRef, cachedArchiveIcon, themeAtStart);
                     }
                 } catch (Throwable ignored) {}
             }
@@ -2302,12 +2432,14 @@ public class FileIconLoader {
     }
 
     /** Caches and applies a loaded row icon unless the theme moved on mid-load. */
-    private void applyLoadedThumbnail(String path, ImageView fileIconView, Drawable icon, int themeAtStart) {
-        if (icon == null || iconThemeVersion != themeAtStart) return;
-        iconCache.put(path, icon);
+    private void applyLoadedThumbnail(String cacheKey, java.lang.ref.WeakReference<ImageView> viewRef,
+                                      Drawable icon, int themeAtStart) {
+        if (icon == null || cancelled || iconThemeVersion != themeAtStart) return;
+        iconCache.put(cacheKey, icon);
         AppExecutors.runOnUiIfAlive(context, () -> {
-            if (iconThemeVersion != themeAtStart) return;
-            if (path.equals(fileIconView.getTag())) fileIconView.setImageDrawable(cloneForView(icon));
+            ImageView target = viewRef.get();
+            if (cancelled || target == null || iconThemeVersion != themeAtStart) return;
+            if (cacheKey.equals(target.getTag())) target.setImageDrawable(cloneForView(icon));
         });
     }
 
@@ -2319,14 +2451,18 @@ public class FileIconLoader {
      */
     private void loadRiveThumbnailAsync(String path, ImageView fileIconView) {
         if (isInZip || path == null) return;
-        fileIconView.setTag(path);
-        int themeAtStart = iconThemeVersion;
+        final String cacheKey = thumbCacheKey(path);
+        final int targetPx = this.thumbPx;
+        fileIconView.setTag(cacheKey);
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         File file = new File(resolveAccessiblePath(path));
         iconLoaderService.execute(() -> {
-            if (!path.equals(fileIconView.getTag()) || iconThemeVersion != themeAtStart) return;
-            Bitmap cached = RiveThumbnailCache.load(context, file, THUMB_RENDER_PX);
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || !cacheKey.equals(iv.getTag()) || iconThemeVersion != themeAtStart) return;
+            Bitmap cached = RiveThumbnailCache.load(context, file, targetPx);
             if (cached != null) {
-                applyLoadedThumbnail(path, fileIconView,
+                applyLoadedThumbnail(cacheKey, viewRef,
                         new BitmapDrawable(context.getResources(), cached), themeAtStart);
                 return;
             }
@@ -2335,18 +2471,20 @@ public class FileIconLoader {
             // viewer has downloaded it (after consent) the branded icon stays.
             if (!RiveRuntimeLibs.isLoaded() && !RiveRuntimeLibs.isInstalled(context)) return;
             AppExecutors.runOnUiIfAlive(context, () -> {
-                if (!path.equals(fileIconView.getTag()) || iconThemeVersion != themeAtStart) return;
-                RiveThumbnailRenderer.request(context, file, THUMB_RENDER_PX, bitmap -> {
+                ImageView target = viewRef.get();
+                if (cancelled || target == null || !cacheKey.equals(target.getTag()) || iconThemeVersion != themeAtStart) return;
+                RiveThumbnailRenderer.request(context, file, targetPx, bitmap -> {
                     if (bitmap == null) return;
-                    if (iconThemeVersion != themeAtStart) {
+                    if (cancelled || iconThemeVersion != themeAtStart) {
                         bitmap.recycle();
                         return;
                     }
                     RiveThumbnailCache.storeAsync(context, file, bitmap);
                     Drawable drawable = new BitmapDrawable(context.getResources(), bitmap);
-                    iconCache.put(path, drawable);
-                    if (path.equals(fileIconView.getTag())) {
-                        fileIconView.setImageDrawable(cloneForView(drawable));
+                    iconCache.put(cacheKey, drawable);
+                    ImageView dest = viewRef.get();
+                    if (dest != null && cacheKey.equals(dest.getTag())) {
+                        dest.setImageDrawable(cloneForView(drawable));
                     }
                 });
             });
@@ -2453,9 +2591,14 @@ public class FileIconLoader {
     }
 
     public static Bitmap loadImageThumbnail(String path) {
+        return loadImageThumbnail(path, THUMB_RENDER_PX);
+    }
+
+    private static Bitmap loadImageThumbnail(String path, int targetPx) {
+        int safeTarget = Math.max(32, targetPx);
         if (SafFs.isSafPath(path)) {
             if (SvgRenderer.isSvgName(path)) {
-                return SvgRenderer.decodeThumbnail(path, 160);
+                return SvgRenderer.decodeThumbnail(path, safeTarget, false);
             }
             // Provider documents have no readable path: decode through the
             // ContentResolver stream (bounds pass, then the scaled pass).
@@ -2465,33 +2608,33 @@ public class FileIconLoader {
                 BitmapFactory.decodeStream(in, null, options);
                 int width = options.outWidth;
                 int height = options.outHeight;
+                if (width <= 0 || height <= 0) return null;
+                int largest = Math.max(width, height);
                 int scale = 1;
-                while (Math.max(width, height) / 2 >= 256) {
-                    width /= 2;
-                    height /= 2;
+                while (largest / (scale * 2) >= safeTarget) {
                     scale *= 2;
                 }
                 try (InputStream in2 = FileUtils.getInputStream(new File(path))) {
                     options.inSampleSize = scale;
                     options.inJustDecodeBounds = false;
-                    return BitmapFactory.decodeStream(in2, null, options);
+                    return scaleToMaxPx(BitmapFactory.decodeStream(in2, null, options), safeTarget);
                 }
             } catch (Throwable t) {
                 return null;
             }
         }
         String resolvedPath = resolveAccessiblePath(path);
-        Bitmap bitmap = decodeBitmapFromFile(resolvedPath);
+        Bitmap bitmap = decodeBitmapFromFile(resolvedPath, safeTarget);
         if (bitmap == null && !resolvedPath.equals(path)) {
-            bitmap = decodeBitmapFromFile(path);
+            bitmap = decodeBitmapFromFile(path, safeTarget);
         }
         if (bitmap == null) {
-            bitmap = loadImageThumbnailElevated(path);
+            bitmap = loadImageThumbnailElevated(path, safeTarget);
         }
         return bitmap;
     }
 
-    private static Bitmap loadImageThumbnailElevated(String path) {
+    private static Bitmap loadImageThumbnailElevated(String path, int targetPx) {
         try {
             Context app = App.getInstance();
             if (app == null) return null;
@@ -2499,10 +2642,10 @@ public class FileIconLoader {
             if (backend == PrivilegeManager.Backend.NONE) return null;
             if (!PrivilegeManager.Files.needsElevated(app, path)) return null;
             if (backend == PrivilegeManager.Backend.ROOT) {
-                return decodeBitmapViaRootStream(path);
+                return decodeBitmapViaRootStream(path, targetPx);
             }
             if (backend == PrivilegeManager.Backend.SHIZUKU) {
-                return decodeBitmapViaShizukuStream(path);
+                return decodeBitmapViaShizukuStream(path, targetPx);
             }
             return null;
         } catch (Throwable t) {
@@ -2511,35 +2654,46 @@ public class FileIconLoader {
     }
 
     private Drawable loadVectorXmlThumbnailAsync(String path, ImageView fileIconView, Drawable fallbackIcon) {
-        String resolvedPath = resolveAccessiblePath(path);
-        File file = new File(resolvedPath);
-        long mtime = file.lastModified();
-        boolean isDark = cachedIconDark;
-        Bitmap cached = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                .getCachedThumbnail(resolvedPath, mtime, isDark);
-        if (cached != null) {
-            fileIconView.setTag(null);
-            return new BitmapDrawable(context.getResources(), cached);
+        final String resolvedPath = resolveAccessiblePath(path);
+        final File file = new File(resolvedPath);
+        long[] xmlMeta = metaMemo.get(path);
+        final long knownMtime = xmlMeta != null ? xmlMeta[2] : -1L;
+        final long knownSize = xmlMeta != null ? xmlMeta[1] : -1L;
+        final boolean isDark = cachedIconDark;
+        final int targetPx = this.thumbPx;
+        final String cacheKey = thumbCacheKey(path);
+        if (knownMtime > 0L) {
+            Bitmap cached = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
+                    .getCachedThumbnail(resolvedPath, knownMtime, knownSize, targetPx, isDark);
+            if (cached != null) {
+                fileIconView.setTag(null);
+                Drawable d = new BitmapDrawable(context.getResources(), cached);
+                iconMemo.put(path, d);
+                iconCache.put(cacheKey, d);
+                return d;
+            }
+            String sniffed = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
+                    .peekSniffedRoot(resolvedPath, knownMtime, knownSize);
+            if ("".equals(sniffed)) {
+                fileIconView.setTag(null);
+                return null;
+            }
         }
-        String sniffed = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                .peekSniffedRoot(resolvedPath, mtime);
-        if ("".equals(sniffed)) {
-            fileIconView.setTag(null);
-            return null;
-        }
-        String tag = "vec:" + resolvedPath + ":" + mtime + ":" + (isDark ? "d" : "l");
+        final String tag = "vec:" + resolvedPath + ":" + knownMtime + ":" + knownSize + ":" + targetPx + ":" + (isDark ? "d" : "l");
         fileIconView.setTag(tag);
-        int themeAtStart = iconThemeVersion;
+        final int themeAtStart = iconThemeVersion;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
         vectorThumbService.execute(() -> {
-            if (cancelled || iconThemeVersion != themeAtStart || !tag.equals(fileIconView.getTag())) {
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !tag.equals(iv.getTag())) {
                 return;
             }
             Bitmap rendered = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                    .renderThumbnail(context.getApplicationContext(), file, THUMB_RENDER_PX, isDark);
+                    .renderThumbnail(context.getApplicationContext(), file, targetPx, isDark);
             if (rendered == null || rendered.isRecycled()) {
                 // Non-graphic XML or failed decode: memoize default XML icon so
                 // rebinds skip future background sniffing.
-                if (iconThemeVersion == themeAtStart && fallbackIcon != null) {
+                if (!cancelled && iconThemeVersion == themeAtStart && fallbackIcon != null) {
                     iconMemo.put(path, fallbackIcon);
                 }
                 return;
@@ -2549,30 +2703,32 @@ public class FileIconLoader {
             }
             Drawable drawable = new BitmapDrawable(context.getResources(), rendered);
             iconMemo.put(path, drawable);
-            iconCache.put(path, drawable);
+            iconCache.put(cacheKey, drawable);
             AppExecutors.runOnUiIfAlive(context, () -> {
-                if (!cancelled && iconThemeVersion == themeAtStart && tag.equals(fileIconView.getTag())) {
-                    fileIconView.setImageDrawable(drawable);
+                ImageView target = viewRef.get();
+                if (!cancelled && target != null && iconThemeVersion == themeAtStart && tag.equals(target.getTag())) {
+                    target.setImageDrawable(cloneForView(drawable));
                 }
             });
         });
         return null;
     }
 
-    private static Bitmap decodeBitmapFromFile(String filePath) {
+    private static Bitmap decodeBitmapFromFile(String filePath, int targetPx) {
         try {
+            int safeTarget = Math.max(32, targetPx);
             File f = new File(filePath);
             if (!f.canRead()) return null;
             if (SvgRenderer.isSvgName(filePath)) {
                 float density = android.content.res.Resources.getSystem().getDisplayMetrics().density;
                 if (density <= 0f) density = 1f;
                 int padPx = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                        .computePaddingPx(THUMB_RENDER_PX, density);
-                int innerPx = Math.max(8, THUMB_RENDER_PX - padPx * 2);
+                        .computePaddingPx(safeTarget, density);
+                int innerPx = Math.max(8, safeTarget - padPx * 2);
                 Bitmap svg = SvgRenderer.decodeThumbnail(filePath, innerPx, false);
                 if (svg == null) return null;
                 Bitmap padded = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                        .centerInPaddedBitmap(svg, THUMB_RENDER_PX);
+                        .centerInPaddedBitmap(svg, safeTarget);
                 if (padded != svg) svg.recycle();
                 Bitmap contrasted = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
                         .applyContrastHaloIfNeeded(padded, cachedIconDark, density);
@@ -2588,22 +2744,21 @@ public class FileIconLoader {
             if (width <= 0 || height <= 0) return null;
 
             int scale = 1;
-            while (Math.max(width, height) / 2 >= 256) {
-                width /= 2;
-                height /= 2;
+            int largest = Math.max(width, height);
+            while (largest / (scale * 2) >= safeTarget) {
                 scale *= 2;
             }
 
             options.inSampleSize = scale;
             options.inJustDecodeBounds = false;
-            Bitmap decoded = BitmapFactory.decodeFile(filePath, options);
-            return applyAlphaDepthIfNeeded(filePath, decoded);
+            Bitmap decoded = scaleToMaxPx(BitmapFactory.decodeFile(filePath, options), safeTarget);
+            return applyAlphaDepthIfNeeded(filePath, decoded, safeTarget);
         } catch (Throwable t) {
             return null;
         }
     }
 
-    private static Bitmap applyAlphaDepthIfNeeded(String path, Bitmap decoded) {
+    private static Bitmap applyAlphaDepthIfNeeded(String path, Bitmap decoded, int targetPx) {
         if (decoded == null || decoded.isRecycled() || !decoded.hasAlpha()) {
             return decoded;
         }
@@ -2614,10 +2769,10 @@ public class FileIconLoader {
         float density = android.content.res.Resources.getSystem().getDisplayMetrics().density;
         if (density <= 0f) density = 1f;
         return io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                .scalePadAndApplyDepth(decoded, THUMB_RENDER_PX, cachedIconDark, density);
+                .scalePadAndApplyDepth(decoded, targetPx, cachedIconDark, density);
     }
 
-    private static Bitmap decodeBitmapViaRootStream(String path) {
+    private static Bitmap decodeBitmapViaRootStream(String path, int targetPx) {
         try {
             Context app = App.getInstance();
             if (app == null || !PrivilegeManager.Root.isRootMode(app)
@@ -2626,7 +2781,7 @@ public class FileIconLoader {
             PrivilegeManager.Root.streamFromRoot(app, path, baos, 2 * 1024 * 1024); // Up to 2MB for thumbnail
             byte[] data = baos.toByteArray();
             if (data == null || data.length == 0) return null;
-            return decodeBitmapFromBytes(path, data);
+            return decodeBitmapFromBytes(path, data, targetPx);
         } catch (Throwable t) {
             return null;
         }
@@ -2637,30 +2792,31 @@ public class FileIconLoader {
      * images under Android/data (or other unreadable paths) still get
      * thumbnails on non-rooted devices.
      */
-    private static Bitmap decodeBitmapViaShizukuStream(String path) {
+    private static Bitmap decodeBitmapViaShizukuStream(String path, int targetPx) {
         try {
             if (!PrivilegeManager.Shizuku.ready()) return null;
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             PrivilegeManager.Shizuku.streamFrom(App.getInstance(), path, baos, 2 * 1024 * 1024); // Up to 2MB for thumbnail
             byte[] data = baos.toByteArray();
             if (data == null || data.length == 0) return null;
-            return decodeBitmapFromBytes(path, data);
+            return decodeBitmapFromBytes(path, data, targetPx);
         } catch (Throwable t) {
             return null;
         }
     }
 
-    private static Bitmap decodeBitmapFromBytes(String path, byte[] data) {
+    private static Bitmap decodeBitmapFromBytes(String path, byte[] data, int targetPx) {
+        int safeTarget = Math.max(32, targetPx);
         if (SvgRenderer.isSvgName(path)) {
             float density = android.content.res.Resources.getSystem().getDisplayMetrics().density;
             if (density <= 0f) density = 1f;
             int padPx = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                    .computePaddingPx(THUMB_RENDER_PX, density);
-            int innerPx = Math.max(8, THUMB_RENDER_PX - padPx * 2);
-            Bitmap svg = SvgRenderer.decodeBytes(data, innerPx);
+                    .computePaddingPx(safeTarget, density);
+            int innerPx = Math.max(8, safeTarget - padPx * 2);
+            Bitmap svg = SvgRenderer.decodeBytes(data, innerPx, false);
             if (svg == null) return null;
             Bitmap padded = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
-                    .centerInPaddedBitmap(svg, THUMB_RENDER_PX);
+                    .centerInPaddedBitmap(svg, safeTarget);
             if (padded != svg) svg.recycle();
             Bitmap contrasted = io.github.techsubodh.ui.viewer.GraphicXmlThumbRenderer
                     .applyContrastHaloIfNeeded(padded, cachedIconDark, density);
@@ -2676,16 +2832,15 @@ public class FileIconLoader {
         if (width <= 0 || height <= 0) return null;
 
         int scale = 1;
-        while (Math.max(width, height) / 2 >= 256) {
-            width /= 2;
-            height /= 2;
+        int largest = Math.max(width, height);
+        while (largest / (scale * 2) >= safeTarget) {
             scale *= 2;
         }
 
         options.inSampleSize = scale;
         options.inJustDecodeBounds = false;
-        Bitmap decoded = BitmapFactory.decodeByteArray(data, 0, data.length, options);
-        return applyAlphaDepthIfNeeded(path, decoded);
+        Bitmap decoded = scaleToMaxPx(BitmapFactory.decodeByteArray(data, 0, data.length, options), safeTarget);
+        return applyAlphaDepthIfNeeded(path, decoded, safeTarget);
     }
 
     /** Videos larger than this stay on the default icon; staging a 2GB file for a thumbnail costs more than it returns. */
@@ -2697,7 +2852,7 @@ public class FileIconLoader {
      * at {@link #VIDEO_THUMBNAIL_STAGE_LIMIT} so a huge video never gets copied
      * just to draw a 160dp icon.
      */
-    private static Bitmap loadVideoThumbnailElevated(String path) {
+    private static Bitmap loadVideoThumbnailElevated(String path, int targetPx) {
         File staged = null;
         try {
             Context app = App.getInstance();
@@ -2711,7 +2866,9 @@ public class FileIconLoader {
             if (size <= 0 || size > VIDEO_THUMBNAIL_STAGE_LIMIT) return null;
             staged = PrivilegeManager.Staging.stageForRead(app, path);
             if (staged == null || !staged.isFile()) return null;
-            return ThumbnailUtils.createVideoThumbnail(staged.getAbsolutePath(), MediaStore.Video.Thumbnails.MINI_KIND);
+            return scaleToMaxPx(
+                    ThumbnailUtils.createVideoThumbnail(staged.getAbsolutePath(), MediaStore.Video.Thumbnails.MINI_KIND),
+                    targetPx);
         } catch (Throwable t) {
             return null;
         } finally {
@@ -2723,17 +2880,22 @@ public class FileIconLoader {
     }
 
     public static Bitmap loadVideoThumbnail(String path) {
+        return loadVideoThumbnail(path, THUMB_RENDER_PX);
+    }
+
+    private static Bitmap loadVideoThumbnail(String path, int targetPx) {
+        int safeTarget = Math.max(32, targetPx);
         String resolvedPath = resolveAccessiblePath(path);
         try {
             Bitmap b = ThumbnailUtils.createVideoThumbnail(resolvedPath, MediaStore.Video.Thumbnails.MINI_KIND);
-            if (b != null) return b;
+            if (b != null) return scaleToMaxPx(b, safeTarget);
         } catch (Throwable ignored) {}
         if (!resolvedPath.equals(path)) {
             try {
                 Bitmap b = ThumbnailUtils.createVideoThumbnail(path, MediaStore.Video.Thumbnails.MINI_KIND);
-                if (b != null) return b;
+                if (b != null) return scaleToMaxPx(b, safeTarget);
             } catch (Throwable ignored) {}
         }
-        return loadVideoThumbnailElevated(path);
+        return loadVideoThumbnailElevated(path, safeTarget);
     }
 }

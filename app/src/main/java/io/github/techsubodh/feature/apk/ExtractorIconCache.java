@@ -17,10 +17,18 @@ public final class ExtractorIconCache {
 
     private static final int MAX_FILES = 1000;
 
-    private final LruCache<String, Drawable> memory = new LruCache<>(512) {
+    private static final int MAX_MEMORY_BYTES = (int) Math.min(
+            8L * 1024L * 1024L,
+            Math.max(2L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 16L));
+
+    private final LruCache<String, Drawable> memory = new LruCache<>(MAX_MEMORY_BYTES) {
         @Override
         protected int sizeOf(String key, Drawable value) {
-            return 1;
+            if (value instanceof BitmapDrawable bd) {
+                Bitmap b = bd.getBitmap();
+                if (b != null && !b.isRecycled()) return Math.max(1, b.getByteCount());
+            }
+            return 1024;
         }
     };
 

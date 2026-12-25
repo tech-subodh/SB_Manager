@@ -145,8 +145,35 @@ public final class ApkIconHelper {
                 InputStream is = null;
                 try {
                     is = zf.getInputStream(iconEntry);
-                    Bitmap bm = BitmapFactory.decodeStream(is);
-                    if (bm != null) return new BitmapDrawable(context.getResources(), bm);
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int maxBytes = 4 * 1024 * 1024;
+                    boolean tooLarge = false;
+                    while ((n = is.read(buf)) > 0) {
+                        if (baos.size() + n > maxBytes) {
+                            tooLarge = true;
+                            break;
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                    if (!tooLarge && baos.size() > 0) {
+                        byte[] data = baos.toByteArray();
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+                        if (opts.outWidth > 0 && opts.outHeight > 0) {
+                            int sample = 1;
+                            int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                            while (maxDim / (sample * 2) >= 256) {
+                                sample *= 2;
+                            }
+                            opts.inJustDecodeBounds = false;
+                            opts.inSampleSize = sample;
+                            Bitmap bm = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+                            if (bm != null) return new BitmapDrawable(context.getResources(), bm);
+                        }
+                    }
                 } catch (Exception ignored) {
                 } finally {
                     try { if (is != null) is.close(); } catch (Exception ignored) {}
