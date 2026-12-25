@@ -177,6 +177,7 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
     }
 
     /** Target of the synthetic ".." row, resolved once per listing. */
+    private final boolean hasUpRow;
     private final File upFile;
     private final File upZipFile;
     private final String upZipPath;
@@ -224,7 +225,7 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
     }
 
     public boolean goUp() {
-        return goUp(false);
+        return goUp(true);
     }
 
     public boolean goUpOnBack() {
@@ -294,7 +295,7 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
 
     /** True when the row at {@code position} is the synthetic parent entry. */
     public boolean isUpRow(int position) {
-        return position == 0;
+        return hasUpRow && position == 0;
     }
 
     private static final int GREEN_NAME = 0xFF7ED957;
@@ -328,9 +329,12 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
     }
 
     private File[] getOldValues() {
-        int newLength = values.length - 1;
+        if (!hasUpRow) {
+            return Arrays.copyOf(values, values.length, File[].class);
+        }
+        int newLength = Math.max(0, values.length - 1);
         File[] oldValues = new File[newLength];
-        System.arraycopy(values, 1, oldValues, 0, newLength);
+        if (newLength > 0) System.arraycopy(values, 1, oldValues, 0, newLength);
         return oldValues;
     }
 
@@ -466,12 +470,18 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
 
     public MainFilesArrayAdapter(MainActivity context, Object[] values, Object parent, boolean pane1, boolean isInZip,
             String currentZipPath) {
+        this(context, values, parent, pane1, isInZip, currentZipPath, true);
+    }
+
+    public MainFilesArrayAdapter(MainActivity context, Object[] values, Object parent, boolean pane1, boolean isInZip,
+            String currentZipPath, boolean showUpRow) {
+        this.hasUpRow = isInZip || showUpRow;
         pinnedFolders = FolderPins.load(context);
         final File[] prefetchChildren;
         if (!isInZip) {
             File[] sorted = Arrays.copyOf(values, values.length, File[].class);
             FolderPins.sort(sorted, pinnedFolders);
-            this.values = getNewValues(sorted, (File) parent);
+            this.values = this.hasUpRow ? getNewValues(sorted, (File) parent) : sorted;
             prefetchChildren = sorted;
         } else {
             this.values = values;
@@ -573,7 +583,7 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
 
     @Override
     public long getItemId(int position) {
-        if (position == 0) return 0L;
+        if (isUpRow(position)) return 0L;
         if (values == null || position < 0 || position >= values.length) return RecyclerView.NO_ID;
         Object o = values[position];
         String key = null;
@@ -600,7 +610,7 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
         File[] sorted = Arrays.copyOf(files, files.length, File[].class);
         FolderPins.sort(sorted, pinnedFolders);
         Object[] oldValues = this.values;
-        Object[] newValues = getNewValues(sorted, parent);
+        Object[] newValues = hasUpRow ? getNewValues(sorted, parent) : sorted;
         if (oldValues == null) {
             this.values = newValues;
             notifyDataSetChanged();
@@ -612,14 +622,14 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
 
             @Override
             public boolean areItemsTheSame(int oldPos, int newPos) {
-                if (oldPos == 0 && newPos == 0) return true;
-                if (oldPos == 0 || newPos == 0) return false;
+                if (hasUpRow && oldPos == 0 && newPos == 0) return true;
+                if (hasUpRow && (oldPos == 0 || newPos == 0)) return false;
                 return Objects.equals(entryKey(oldValues[oldPos]), entryKey(newValues[newPos]));
             }
 
             @Override
             public boolean areContentsTheSame(int oldPos, int newPos) {
-                if (oldPos == 0 && newPos == 0) return true;
+                if (hasUpRow && oldPos == 0 && newPos == 0) return true;
                 Object o = oldValues[oldPos];
                 Object n = newValues[newPos];
                 if (o instanceof File of && n instanceof File nf) {
@@ -920,8 +930,9 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
         } else {
             entry = null;
             file = (File) item;
-            holder.fileNameView.setText(fileName = (position == 0 ? ".." : file.getName()));
-            if (position == 0) {
+            boolean upRow = isUpRow(position);
+            holder.fileNameView.setText(fileName = (upRow ? ".." : file.getName()));
+            if (upRow) {
                 iconLoader.setupUpView(holder.fileIconView, holder.fileDateView);
                 if (holder.appBadgeView != null) holder.appBadgeView.setVisibility(View.GONE);
             } else {
@@ -969,7 +980,7 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
             }
         } catch (Exception ignored) {}
         boolean isHidden = false;
-        if (position > 0) {
+        if (!isUpRow(position)) {
             if (file != null) {
                 // Name check covers File/RootFile/ShizukuFile isHidden() (all
                 // name-based); SafFile.isHidden() is always false. Dropping
@@ -991,11 +1002,11 @@ public class MainFilesArrayAdapter extends RecyclerView.Adapter<MainFilesArrayAd
         final ZipEntryInfo finalEntry = entry;
         final String finalFileName = fileName;
         final Object finalItem = item;
-        holder.pinView.setVisibility(position > 0 && file != null && isDirCached(file)
+        holder.pinView.setVisibility(!isUpRow(position) && file != null && isDirCached(file)
                 && pinnedFolders.contains(FolderPins.key(file)) ? View.VISIBLE : View.GONE);
 
 final View.OnClickListener originalClickListener;
-        if (finalPosition == 0) {
+        if (isUpRow(finalPosition)) {
             // Parent row: never routed through the value at index 0, whose type
             // differs between plain folders (File) and archives (ZipEntryInfo).
             // Multi-select taps are intercepted by the touch listener before this
@@ -1018,7 +1029,7 @@ final View.OnClickListener originalClickListener;
         }
 
         holder.boundClickListener = originalClickListener;
-        if (finalPosition == 0) {
+        if (isUpRow(finalPosition)) {
             holder.boundLongClickListener = v -> true;
         } else {
             holder.boundLongClickListener = v -> {
@@ -1036,8 +1047,9 @@ final View.OnClickListener originalClickListener;
     private boolean isSafTarget(boolean multi, File file) {
         if (file instanceof SafFile) return true;
         if (!multi) return false;
+        int start = hasUpRow ? 1 : 0;
         for (int bp : selectedPositions) {
-            if (bp > 0 && bp < values.length && values[bp] instanceof SafFile) return true;
+            if (bp >= start && bp < values.length && values[bp] instanceof SafFile) return true;
         }
         return false;
     }
@@ -1050,8 +1062,9 @@ final View.OnClickListener originalClickListener;
                     && io.github.techsubodh.storage.root.VirtualRootExplorer
                             .isProtectedReadOnlyPath(file.getAbsolutePath());
         }
+        int start = hasUpRow ? 1 : 0;
         for (int bp : selectedPositions) {
-            if (bp > 0 && bp < values.length && values[bp] instanceof File f && !(f instanceof SafFile)) {
+            if (bp >= start && bp < values.length && values[bp] instanceof File f && !(f instanceof SafFile)) {
                 if (io.github.techsubodh.storage.root.VirtualRootExplorer
                         .isProtectedReadOnlyPath(f.getAbsolutePath())) {
                     return true;
@@ -2223,7 +2236,8 @@ final View.OnClickListener originalClickListener;
             case FileToolsDialog.EXPORT_LIST: {
                 File folder = context.paneFolder(pane1);
                 List<File> entries = new ArrayList<>();
-                for (int i = 1; i < values.length; i++) {
+                int start = hasUpRow ? 1 : 0;
+                for (int i = start; i < values.length; i++) {
                     if (values[i] instanceof File entry) entries.add(entry);
                 }
                 AppExecutors.io().execute(() -> {
@@ -2308,7 +2322,7 @@ final View.OnClickListener originalClickListener;
         }
         int menuPosition = -1;
         for (int position : selectionSnapshot) {
-            if (position > 0 && position < values.length) {
+            if (!isUpRow(position) && position >= 0 && position < values.length) {
                 menuPosition = position;
                 break;
             }

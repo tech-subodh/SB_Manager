@@ -73,10 +73,9 @@ public final class PathGuards {
 
     /**
      * Checks whether navigating "up" from {@code currentPath} to {@code targetPath} is
-     * valid for the current privilege level. Non-root browsing stops at user storage
-     * boundaries ({@code /storage/emulated/<id>}, {@code /storage/emulated}, {@code /sdcard},
-     * {@code /storage}, {@code /}) or unreadable parent directories, while root browsing
-     * climbs to {@code "/"} and stops there.
+     * valid. Supports MT Manager-style unrestricted upward navigation all the way up
+     * to {@code "/"} ({@code /storage/emulated/0 -> /storage/emulated -> /storage -> /}),
+     * stopping only at filesystem root {@code "/"}.
      */
     public static boolean canStepUpTo(String currentPath,
                                         String targetPath,
@@ -87,28 +86,7 @@ public final class PathGuards {
         if (tgt.isEmpty()) return false;
         String cur = normalizePath(currentPath);
         if (!cur.isEmpty() && cur.equals(tgt)) return false;
-
-        if (rootBrowseActive) {
-            return !"/".equals(cur);
-        }
-
-        if ("/".equals(cur)
-                || "/storage".equals(cur)
-                || "/storage/emulated".equals(cur)
-                || "/sdcard".equals(cur)
-                || cur.matches("^/storage/emulated/\\d+$")) {
-            return false;
-        }
-        if ("/storage/emulated".equals(tgt)) {
-            return false;
-        }
-        if ("/".equals(tgt) && !targetCanRead && !shizukuAllowedTarget) {
-            return false;
-        }
-        if ("/storage".equals(tgt) && !targetCanRead) {
-            return false;
-        }
-        return targetCanRead || shizukuAllowedTarget;
+        return !"/".equals(cur);
     }
 
     /**

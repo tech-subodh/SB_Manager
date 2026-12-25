@@ -3087,11 +3087,20 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             }
         }
 
-        // 4b. Non-root MT Manager-style virtual browsing for "/", "/data", and "/data/app/...".
+        // 4b. Non-root MT Manager-style virtual browsing for "/", "/storage", "/storage/emulated",
+        // "/data", and "/data/app/...".
         if (!restrictedAppData && (files == null || files.length == 0)) {
             if (io.github.techsubodh.storage.root.VirtualRootExplorer.isRootPath(folderPath)) {
                 File[] virtualRoot = io.github.techsubodh.storage.root.VirtualRootExplorer.listVirtualRoot();
                 if (virtualRoot.length > 0) return filterNotHidden(virtualRoot);
+            } else if (io.github.techsubodh.storage.root.VirtualStorageNavigator.isStorageEmulatedRoot(folderPath)) {
+                File[] virtualEmulated = io.github.techsubodh.storage.root.VirtualStorageNavigator
+                        .listVirtualEmulated(this);
+                if (virtualEmulated.length > 0) return filterNotHidden(virtualEmulated);
+            } else if (io.github.techsubodh.storage.root.VirtualStorageNavigator.isStorageRoot(folderPath)) {
+                File[] virtualStorage = io.github.techsubodh.storage.root.VirtualStorageNavigator
+                        .listVirtualStorageRoot(this);
+                if (virtualStorage.length > 0) return filterNotHidden(virtualStorage);
             } else if (io.github.techsubodh.storage.root.VirtualRootExplorer.isDataRoot(folderPath)) {
                 File[] virtualData = io.github.techsubodh.storage.root.VirtualRootExplorer.listVirtualDataRoot(this);
                 if (virtualData.length > 0) return filterNotHidden(virtualData);
@@ -3261,7 +3270,9 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
         if (reusedInPlace) {
             adapter = (MainFilesArrayAdapter) pane.getAdapter();
         } else {
-            adapter = new MainFilesArrayAdapter(this, files, parent, pane1, false, null);
+            boolean showUpRow = io.github.techsubodh.storage.root.VirtualStorageNavigator
+                    .shouldShowUpRow(false, folder.getAbsolutePath());
+            adapter = new MainFilesArrayAdapter(this, files, parent, pane1, false, null, showUpRow);
             pane.setAdapter(adapter);
         }
         updatePaneEmptyState(pane1, files.length == 0);
@@ -6002,7 +6013,18 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
         String p = curr.getPath();
         if (p == null || p.isEmpty() || !p.startsWith("/")) return null;
         try {
-            StatFs stat = new StatFs(p);
+            StatFs stat = null;
+            try {
+                stat = new StatFs(p);
+                if (stat.getTotalBytes() <= 0) stat = null;
+            } catch (Throwable ignored) {
+                stat = null;
+            }
+            if (stat == null
+                    && io.github.techsubodh.storage.root.VirtualStorageNavigator.isStorageEmulatedRoot(p)) {
+                stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
+            }
+            if (stat == null) return null;
             long total = stat.getTotalBytes();
             if (total <= 0) return null;
             long avail = stat.getAvailableBytes();

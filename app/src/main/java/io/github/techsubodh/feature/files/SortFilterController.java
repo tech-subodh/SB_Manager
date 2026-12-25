@@ -179,8 +179,11 @@ public class SortFilterController {
                     filtered.add(f);
                 }
             }
+            File currentDir = isPane1 ? activity.pane1Folder : activity.pane2Folder;
+            boolean showUp = io.github.techsubodh.storage.root.VirtualStorageNavigator
+                    .shouldShowUpRow(false, currentDir != null ? currentDir.getAbsolutePath() : null);
             pane.setAdapter(new MainFilesArrayAdapter(activity, filtered.toArray(new File[0]),
-                    (isPane1 ? activity.pane1Folder : activity.pane2Folder).getParentFile(), isPane1, false, null));
+                    currentDir != null ? currentDir.getParentFile() : null, isPane1, false, null, showUp));
         }
     }
 
