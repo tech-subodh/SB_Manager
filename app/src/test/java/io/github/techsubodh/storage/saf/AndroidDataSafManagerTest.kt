@@ -191,4 +191,53 @@ class AndroidDataSafManagerTest {
             ),
         )
     }
+
+    @Test
+    fun rootSubfolderAndMediaContainerClassification() {
+        assertTrue(AndroidDataSafManager.isAndroidDataOrObbRoot("/storage/emulated/0/Android/data"))
+        assertTrue(AndroidDataSafManager.isAndroidDataOrObbRoot("/sdcard/Android/obb/"))
+        assertFalse(AndroidDataSafManager.isAndroidDataOrObbRoot("/storage/emulated/0/Android/data/com.example.app"))
+        assertFalse(AndroidDataSafManager.isAndroidDataOrObbRoot("/storage/emulated/0/Android/media"))
+
+        assertTrue(AndroidDataSafManager.isAndroidPackageSubfolder("/storage/emulated/0/Android/data/com.example.app"))
+        assertTrue(AndroidDataSafManager.isAndroidPackageSubfolder("/sdcard/Android/obb/com.game/files"))
+        assertFalse(AndroidDataSafManager.isAndroidPackageSubfolder("/storage/emulated/0/Android/data"))
+        assertFalse(AndroidDataSafManager.isAndroidPackageSubfolder("/storage/emulated/0/Android/media/com.whatsapp"))
+
+        assertTrue(AndroidDataSafManager.isAndroidAppIconContainerDir("/storage/emulated/0/Android/data"))
+        assertTrue(AndroidDataSafManager.isAndroidAppIconContainerDir("/storage/emulated/0/Android/obb"))
+        assertTrue(AndroidDataSafManager.isAndroidAppIconContainerDir("/sdcard/Android/media/"))
+        assertFalse(AndroidDataSafManager.isAndroidAppIconContainerDir("/storage/emulated/0/Android/data/com.example.app"))
+        assertFalse(AndroidDataSafManager.isAndroidAppIconContainerDir("/storage/emulated/0/Download"))
+    }
+
+    @Test
+    fun targetPackageDocumentIdAndVersionBadgeAndPackageFolderFile() {
+        assertEquals(
+            "primary:Android/data/com.example.app",
+            AndroidDataSafManager.targetPackageDocumentId("/storage/emulated/0/Android/data/com.example.app/files"),
+        )
+        assertEquals(
+            "primary:Android/obb/com.game.studio",
+            AndroidDataSafManager.targetPackageDocumentId("/sdcard/Android/obb/com.game.studio"),
+        )
+        assertEquals(
+            "primary:Android/data",
+            AndroidDataSafManager.targetPackageDocumentId("/storage/emulated/0/Android/data"),
+        )
+
+        assertEquals("14", AndroidDataSafManager.formatAndroidVersionLabel("14"))
+        assertEquals("15", AndroidDataSafManager.formatAndroidVersionLabel(" 15 "))
+        assertEquals("14+", AndroidDataSafManager.formatAndroidVersionLabel(null))
+        assertEquals("14+", AndroidDataSafManager.formatAndroidVersionLabel("  "))
+
+        val fakeParent = java.io.File("/storage/emulated/0/Android/data")
+        val pkgDir = PackageFolderFile(fakeParent, "com.example.app", 123456L, true)
+        assertTrue(pkgDir.isDirectory)
+        assertFalse(pkgDir.isFile)
+        assertTrue(pkgDir.exists())
+        assertEquals(123456L, pkgDir.lastModified())
+        assertEquals(0L, pkgDir.length())
+        assertEquals("com.example.app", pkgDir.name)
+    }
 }

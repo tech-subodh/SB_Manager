@@ -760,6 +760,7 @@ public class FileIconLoader {
         long[] meta = metaOf(file);
         if (meta[0] == 1 || (osMeta != null && osMeta.isDir)) {
             fileIconView.setImageDrawable(cachedFolderIcon);
+            bindPackageFolderIcon(file, fileIconView);
             showFolderDate(file, fileDateView, meta);
             if (symlinkArrowView != null && osMeta == null && path != null && !(file instanceof SafFile)) {
                 bindOsMetaAsync(file, path, fileDateView, symlinkArrowView, true, false);
@@ -1231,6 +1232,9 @@ public class FileIconLoader {
 
     private static boolean treatAsFolder(File file) {
         try {
+            if (file instanceof io.github.techsubodh.storage.saf.PackageFolderFile) {
+                return true;
+            }
             if (file instanceof ShizukuFile || (file instanceof RootFile && ((RootFile) file).hasRootStat()))
                 return file.isDirectory();
             if (file.isDirectory()) return file.exists();
@@ -1798,10 +1802,96 @@ public class FileIconLoader {
         return null;
     }
 
+    private static String resolveListedParentPath(File file) {
+        if (file == null) return null;
+        if (file instanceof SafFile) {
+            return SafFile.displayPathOf(file.getParentFile());
+        }
+        return file.getParent();
+    }
+
+    /**
+     * For folders directly inside `Android/data`, `Android/obb`, or `Android/media`,
+     * overlays the matching installed app icon as an MT Manager-style bottom-right
+     * badge directly onto the folder icon on a background thread and caches the
+     * composited drawable in {@link #iconCache}.
+     */
+    private void bindPackageFolderIcon(File file, ImageView fileIconView) {
+        if (file == null || fileIconView == null || isInZip) return;
+        final String parentPath = resolveListedParentPath(file);
+        if (!io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidAppIconContainerDir(parentPath)) {
+            return;
+        }
+        final String pkg = file.getName();
+        if (!io.github.techsubodh.storage.saf.AndroidDataSafManager.isValidPackageName(pkg)) {
+            return;
+        }
+        final boolean dark = cachedIconDark;
+        final int targetPx = Math.max(72, thumbPx);
+        final String cacheKey = "pkg_folder:" + pkg + ":" + targetPx + ":" + (dark ? "d" : "l");
+        final Drawable cached = iconCache.get(cacheKey);
+        if (cached != null) {
+            fileIconView.setTag(cacheKey);
+            fileIconView.setImageDrawable(cached);
+            return;
+        }
+        final String missKey = "pkg_folder_miss:" + pkg;
+        if ("".equals(pkgNameCache.get(missKey))) {
+            return;
+        }
+        final Drawable baseFolder = cachedFolderIcon;
+        if (baseFolder == null) return;
+        final int themeAtStart = iconThemeVersion;
+        fileIconView.setTag(cacheKey);
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(fileIconView);
+        iconLoaderService.execute(() -> {
+            ImageView iv = viewRef.get();
+            if (cancelled || iv == null || iconThemeVersion != themeAtStart || !cacheKey.equals(iv.getTag())) {
+                return;
+            }
+            try {
+                Drawable appIcon = io.github.techsubodh.storage.saf.PackageFolderIconCompositor
+                        .loadAppIcon(context, pkg);
+                if (appIcon == null) {
+                    pkgNameCache.put(missKey, "");
+                    return;
+                }
+                if (cancelled || iconThemeVersion != themeAtStart) return;
+                Drawable composite = io.github.techsubodh.storage.saf.PackageFolderIconCompositor
+                        .compose(context.getResources(), baseFolder, appIcon, targetPx, dark);
+                if (composite == null) return;
+                if (iconThemeVersion == themeAtStart) {
+                    iconCache.put(cacheKey, composite);
+                }
+                AppExecutors.runOnUiIfAlive(context, () -> {
+                    ImageView target = viewRef.get();
+                    if (!cancelled && target != null
+                            && iconThemeVersion == themeAtStart
+                            && cacheKey.equals(target.getTag())) {
+                        target.setImageDrawable(composite);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
     public void requestRowBadge(File file, ImageView badgeView, String listedDir) {
         if (file == null || badgeView == null || isInZip) return;
         String name = file.getName();
         if (name == null || name.isEmpty()) return;
+        String effectiveDir = (file instanceof SafFile)
+                ? SafFile.displayPathOf(file.getParentFile())
+                : listedDir;
+        // Folders directly inside Android/data, Android/obb, and Android/media already
+        // display the composited MT Manager-style bottom-right app badge on the main folder icon.
+        if (io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidAppIconContainerDir(effectiveDir)
+                && treatAsFolder(file)) {
+            badgeView.setImageDrawable(null);
+            badgeView.setVisibility(View.GONE);
+            badgeView.setTag(null);
+            return;
+        }
         String tag = file.getAbsolutePath();
 
         // 1. Split APK bundles (.apks, .xapk, .apkm, .aspk) already render the

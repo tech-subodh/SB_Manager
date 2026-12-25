@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import io.github.techsubodh.util.io.SafFile
 import io.github.techsubodh.util.io.SafFs
+import java.io.File
 import java.util.Locale
 
 /**
@@ -35,6 +36,12 @@ object AndroidDataSafManager {
     private val ANDROID_SCOPED_REGEX =
         Regex("^(?:/storage/emulated/\\d+|/sdcard)/Android/(data|obb)(?:/(.*))?$", RegexOption.IGNORE_CASE)
 
+    private const val PREFS_NAME: String = "sb_android_data_saf_prefs"
+    private const val KEY_SAF_BLOCKED_BY_OS: String = "saf_blocked_by_os"
+
+    private val ANDROID_MEDIA_ROOT_REGEX =
+        Regex("^(?:/storage/emulated/\\d+|/sdcard)/Android/media$", RegexOption.IGNORE_CASE)
+
     /** Result of checking whether a user-picked SAF tree grants the requested Android folder. */
     enum class PickValidationResult {
         VALID,
@@ -47,12 +54,6 @@ object AndroidDataSafManager {
         val persisted: Boolean,
         val hasRead: Boolean,
         val hasWrite: Boolean,
-    )
-
-    /** Lightweight entry displayed in the Android 14+ target-package picker dialog. */
-    data class AppPackageOption(
-        val packageName: String,
-        val label: String,
     )
 
     @JvmStatic
@@ -98,6 +99,50 @@ object AndroidDataSafManager {
     @JvmStatic
     fun isAndroidDataOrObbPath(rawPath: String?): Boolean =
         relativePathUnderAndroid(rawPath) != null
+
+    /** Returns `true` only for the exact `/Android/data` or `/Android/obb` root directory. */
+    @JvmStatic
+    fun isAndroidDataOrObbRoot(rawPath: String?): Boolean {
+        val rel = relativePathUnderAndroid(rawPath) ?: return false
+        return rel == "data" || rel == "obb"
+    }
+
+    /** Returns `true` when [rawPath] points inside a package folder under `Android/data` or `Android/obb`. */
+    @JvmStatic
+    fun isAndroidPackageSubfolder(rawPath: String?): Boolean {
+        val rel = relativePathUnderAndroid(rawPath) ?: return false
+        return rel.startsWith("data/") || rel.startsWith("obb/")
+    }
+
+    /**
+     * Returns `true` when [rawPath] is the exact `Android/data`, `Android/obb`, or
+     * `Android/media` directory whose immediate subfolders correspond to app packages.
+     */
+    @JvmStatic
+    fun isAndroidAppIconContainerDir(rawPath: String?): Boolean {
+        if (isAndroidDataOrObbRoot(rawPath)) return true
+        val norm = normalizePath(rawPath) ?: return false
+        return ANDROID_MEDIA_ROOT_REGEX.matches(norm)
+    }
+
+    /** Formats the OS version string shown in the Access Restricted dialog badge. */
+    @JvmStatic
+    fun formatAndroidVersionLabel(release: String?): String {
+        val trimmed = release?.trim().orEmpty()
+        return if (trimmed.isEmpty()) "14+" else trimmed
+    }
+
+    /**
+     * Returns the exact package document ID (`primary:Android/data/<pkg>` or `obb/<pkg>`)
+     * regardless of API level when a package can be extracted, otherwise the parent root ID.
+     */
+    @JvmStatic
+    fun targetPackageDocumentId(rawPath: String?): String {
+        val subdir = androidSubdirForPath(rawPath)
+        val base = "${PRIMARY_PREFIX}Android/$subdir"
+        val pkg = extractPackageName(rawPath)
+        return if (pkg != null) "$base/$pkg" else base
+    }
 
     /** Returns `"obb"` for `Android/obb` paths and `"data"` otherwise. */
     @JvmStatic
@@ -447,15 +492,45 @@ object AndroidDataSafManager {
         return SafFs.resolveChildPath(root, segments) ?: root
     }
 
+    /** Returns `true` if DocumentsUI previously reported permanent OS blocking on this device. */
+    @JvmStatic
+    fun isSafBlockedByOs(context: Context?): Boolean {
+        if (context == null) return false
+        return try {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SAF_BLOCKED_BY_OS, false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Persists whether DocumentsUI blocked Android/data or Android/obb folder selection. */
+    @JvmStatic
+    fun markSafBlockedByOs(context: Context?, blocked: Boolean) {
+        if (context == null) return
+        try {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SAF_BLOCKED_BY_OS, blocked)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
     /**
-     * Loads installed launchable/user-visible apps for the Android 14+ target package dialog.
-     * Excludes invalid package names and sorts by display label.
+     * Lists matching installed-app package folders inside `Android/data` or `Android/obb`
+     * directly for the main file pane when `File.listFiles()` returns empty or restricted
+     * under Android 11–16 scoped storage.
      *
-     * Must be called on a background thread.
+     * Prefers real `File(dir, pkg)` metadata (`lastModified()`, `exists()`) when readable
+     * while returning [PackageFolderFile] instances so every row consistently behaves as
+     * a directory. Must be called on a background thread.
      */
     @JvmStatic
-    fun loadInstalledPackages(context: Context?): List<AppPackageOption> {
-        if (context == null) return emptyList()
+    fun listInstalledPackageFolders(context: Context?, dir: File?): Array<File> {
+        if (context == null || dir == null) return emptyArray()
         val pm = context.packageManager
         val apps: List<ApplicationInfo> = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -465,25 +540,46 @@ object AndroidDataSafManager {
                 pm.getInstalledApplications(0)
             }
         } catch (_: Exception) {
-            return emptyList()
+            return emptyArray()
         }
-        val selfPkg = context.packageName
-        val results = ArrayList<AppPackageOption>(apps.size)
+        val seen = HashSet<String>(apps.size)
+        val folders = ArrayList<File>(apps.size)
         for (info in apps) {
             val pkg = info.packageName ?: continue
-            if (pkg == selfPkg || !isValidPackageName(pkg)) continue
-            val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            val isUpdatedSystem = (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            // Prioritize user-installed and updated apps so the picker stays fast and clean.
-            if (isSystem && !isUpdatedSystem) continue
-            val label = try {
-                pm.getApplicationLabel(info).toString().trim()
+            if (!isValidPackageName(pkg) || !seen.add(pkg)) continue
+            val candidate = File(dir, pkg)
+            val realModified = try {
+                candidate.lastModified()
             } catch (_: Exception) {
-                pkg
+                0L
             }
-            results.add(AppPackageOption(pkg, if (label.isEmpty()) pkg else label))
+            val realExists = try {
+                candidate.exists()
+            } catch (_: Exception) {
+                false
+            }
+            // If direct stat works and says it is a directory, use the real File metadata;
+            // otherwise wrap in PackageFolderFile so restricted Android 11-16 entries still
+            // render and open cleanly as package folders.
+            val useReal = try {
+                realExists && candidate.isDirectory
+            } catch (_: Exception) {
+                false
+            }
+            folders.add(
+                if (useReal) {
+                    candidate
+                } else {
+                    PackageFolderFile(
+                        parent = dir,
+                        packageName = pkg,
+                        cachedLastModified = realModified,
+                        cachedExists = true,
+                    )
+                },
+            )
         }
-        results.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
-        return results
+        folders.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        return folders.toTypedArray()
     }
 }

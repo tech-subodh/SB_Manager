@@ -1419,16 +1419,10 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             pendingSafRequestedDocId = null;
             pendingSafTargetPath = null;
             if (!io.github.techsubodh.storage.saf.AndroidDataSafManager.isDocumentsPickerAvailable(this)) {
-                MpFeedback.show(this, getString(R.string.docs_no_picker), findViewById(R.id.bottomBar));
-            } else {
-                File retryTarget = targetPath == null ? null : new File(targetPath);
-                io.github.techsubodh.storage.saf.AndroidDataSafDialog.showBlockedDialog(
-                        this,
-                        requestedDocId,
-                        false,
-                        retryTarget != null ? () -> showAndroidDataAccessGuide(retryTarget, pane1) : null,
-                        retryTarget != null ? () -> showShizukuGuideOnce(retryTarget, pane1) : null);
+                io.github.techsubodh.storage.saf.AndroidDataSafManager.markSafBlockedByOs(this, true);
             }
+            File retryTarget = targetPath == null ? null : new File(targetPath);
+            showAccessRestrictedForFolder(retryTarget, pane1);
         }
     }
 
@@ -1439,25 +1433,32 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
         pendingSafRequestedDocId = null;
         pendingSafTargetPath = null;
 
+        final File retryTarget = targetPath == null ? null : new File(targetPath);
         Intent data = result == null ? null : result.getData();
         if (result == null || result.getResultCode() != RESULT_OK || data == null || data.getData() == null) {
+            if (retryTarget != null
+                    && io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidPackageSubfolder(targetPath)) {
+                showAccessRestrictedForFolder(retryTarget, pane1);
+            }
             return;
         }
         final Uri treeUri = data.getData();
-        final File retryTarget = targetPath == null ? null : new File(targetPath);
         io.github.techsubodh.storage.saf.AndroidDataSafManager.PickValidationResult validation =
                 io.github.techsubodh.storage.saf.AndroidDataSafManager
                         .validatePickedTreeForAndroidData(treeUri, requestedDocId);
         if (validation != io.github.techsubodh.storage.saf.AndroidDataSafManager.PickValidationResult.VALID) {
-            io.github.techsubodh.storage.saf.AndroidDataSafDialog.showBlockedDialog(
-                    this,
-                    requestedDocId,
-                    true,
-                    retryTarget != null ? () -> showAndroidDataAccessGuide(retryTarget, pane1) : null,
-                    retryTarget != null ? () -> showShizukuGuideOnce(retryTarget, pane1) : null);
+            try {
+                String pickedDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri);
+                if ("primary:".equalsIgnoreCase(pickedDocId) || "primary".equalsIgnoreCase(pickedDocId)) {
+                    io.github.techsubodh.storage.saf.AndroidDataSafManager.markSafBlockedByOs(this, true);
+                }
+            } catch (Exception ignored) {
+            }
+            showAccessRestrictedForFolder(retryTarget, pane1);
             return;
         }
 
+        io.github.techsubodh.storage.saf.AndroidDataSafManager.markSafBlockedByOs(this, false);
         final io.github.techsubodh.storage.saf.AndroidDataSafManager.PersistResult persisted =
                 io.github.techsubodh.storage.saf.AndroidDataSafManager
                         .persistTreePermission(this, treeUri, data.getFlags());
@@ -1476,12 +1477,7 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             handler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (resolved == null) {
-                    io.github.techsubodh.storage.saf.AndroidDataSafDialog.showBlockedDialog(
-                            this,
-                            requestedDocId,
-                            false,
-                            retryTarget != null ? () -> showAndroidDataAccessGuide(retryTarget, pane1) : null,
-                            retryTarget != null ? () -> showShizukuGuideOnce(retryTarget, pane1) : null);
+                    showAccessRestrictedForFolder(retryTarget, pane1);
                     return;
                 }
                 loadSafFolderInPaneUnchecked(resolved, pane1, true);
@@ -1489,14 +1485,21 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
         });
     }
 
-    private void showAndroidDataAccessGuide(File folder, boolean pane1) {
+    private void showAccessRestrictedForFolder(File folder, boolean pane1) {
         if (isFinishing() || isDestroyed()) return;
         final String folderPath = folder == null ? null : folder.getAbsolutePath();
-        io.github.techsubodh.storage.saf.AndroidDataSafDialog.showAccessDialog(
+        final boolean offerSaf = folderPath != null
+                && io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()
+                && !io.github.techsubodh.storage.saf.AndroidDataSafManager.isSafBlockedByOs(this)
+                && io.github.techsubodh.storage.saf.AndroidDataSafManager.isDocumentsPickerAvailable(this);
+        io.github.techsubodh.storage.saf.AndroidDataSafDialog.showAccessRestrictedDialog(
                 this,
                 folderPath,
-                (intent, requestedDocId) -> launchAndroidDataSafPicker(intent, requestedDocId, folderPath, pane1),
-                folder != null ? () -> showShizukuGuideOnce(folder, pane1) : null);
+                folder != null ? () -> showShizukuGuideOnce(folder, pane1) : null,
+                offerSaf
+                        ? (intent, requestedDocId) -> launchAndroidDataSafPicker(intent, requestedDocId, folderPath, pane1)
+                        : null,
+                null);
     }
 
     private void setupSystemBars() {
@@ -3084,8 +3087,27 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             }
         }
 
-        // Last-resort app listing on restricted path when neither Root nor Shizuku succeeded
-        // (e.g. own app package directory inside Android/data without elevated privileges).
+        // 3. On Android 11+, check an already-persisted SAF tree URI for Android/data or Android/obb
+        // before falling back to direct File.listFiles() or installed-app listing.
+        if (files == null && restrictedAppData
+                && io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()) {
+            String expectedDocId = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                    .documentIdFromFsPath(folderPath);
+            SafFile persistedSaf = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                    .resolveSafDirForPath(this, folderPath);
+            if (persistedSaf != null && (expectedDocId == null
+                    || expectedDocId.equalsIgnoreCase(persistedSaf.getDocId()))) {
+                AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
+                    if (isNetworkPaneLoadCurrent(pane1, generation)) {
+                        loadSafFolderInPaneUnchecked(persistedSaf, pane1, false);
+                    }
+                });
+                return null;
+            }
+        }
+
+        // 4. Direct app-uid listing on restricted path when neither Root, Shizuku, nor SAF answered
+        // (e.g. own app package directory inside Android/data or readable Android/data roots).
         if (files == null && restrictedAppData) {
             try {
                 files = folder.listFiles(this::isNotHidden);
@@ -3094,19 +3116,45 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
             }
         }
 
+        // 5. Android/data and Android/obb root directories: NEVER show a popup.
+        // When direct listing is empty or restricted on stricter Android 11-16 builds,
+        // seamlessly list matching installed-app package folders right inside the main pane.
+        if (restrictedAppData
+                && io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidDataOrObbRoot(folderPath)
+                && (files == null || files.length == 0)) {
+            File[] pkgFolders = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                    .listInstalledPackageFolders(this, folder);
+            if (pkgFolders.length > 0) {
+                return filterNotHidden(pkgFolders);
+            }
+            return files != null ? files : new File[0];
+        }
+
         if (files == null || (files.length == 0 && !canWriteNormally(folder))) {
-            if (restrictedAppData
-                    && io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()) {
-                SafFile persistedSaf = io.github.techsubodh.storage.saf.AndroidDataSafManager
-                        .resolveSafDirForPath(this, folderPath);
-                if (persistedSaf != null) {
-                    AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
-                        if (isNetworkPaneLoadCurrent(pane1, generation)) {
-                            loadSafFolderInPaneUnchecked(persistedSaf, pane1, false);
-                        }
-                    });
-                    return null;
-                }
+            boolean isPackageSubfolder = restrictedAppData
+                    && io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroidPackageSubfolder(folderPath);
+            if (files == null && isPackageSubfolder) {
+                boolean canDirectLaunchSafApi30To33 =
+                        fileEngine == PrivilegeManager.Backend.NONE
+                                && io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()
+                                && !io.github.techsubodh.storage.saf.AndroidDataSafManager.isAndroid14OrAbove()
+                                && !io.github.techsubodh.storage.saf.AndroidDataSafManager.isSafBlockedByOs(this)
+                                && io.github.techsubodh.storage.saf.AndroidDataSafManager.isDocumentsPickerAvailable(this);
+                AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
+                    if (!isNetworkPaneLoadCurrent(pane1, generation)) return;
+                    if (canDirectLaunchSafApi30To33) {
+                        String docId = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                                .targetPackageDocumentId(folderPath);
+                        Intent intent = io.github.techsubodh.storage.saf.AndroidDataSafManager
+                                .createOpenDocumentTreeIntent(docId);
+                        launchAndroidDataSafPicker(intent, docId, folderPath, pane1);
+                    } else {
+                        showAccessRestrictedForFolder(folder, pane1);
+                    }
+                });
+                // Navigate cleanly into the tapped package folder (showing ".." and 0 items)
+                // behind the custom Access Restricted dialog / SAF picker.
+                return new File[0];
             }
             if (fileEngine == PrivilegeManager.Backend.SHIZUKU && restrictedAppData && !PrivilegeManager.Shizuku.ready()) {
                 AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
@@ -3120,14 +3168,10 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
                 if (restrictedAppData && fileEngine == PrivilegeManager.Backend.NONE) {
                     AppExecutors.runOnUiIfAlive(MainActivity.this, () -> {
                         if (isNetworkPaneLoadCurrent(pane1, generation)) {
-                            if (io.github.techsubodh.storage.saf.AndroidDataSafManager.isScopedAndroidDataVersion()) {
-                                showAndroidDataAccessGuide(folder, pane1);
-                            } else {
-                                showShizukuGuideOnce(folder, pane1);
-                            }
+                            showAccessRestrictedForFolder(folder, pane1);
                         }
                     });
-                    return null;
+                    return new File[0];
                 }
                 boolean folderExists = folder.exists() || PrivilegeManager.Files.exists(this, folderPath);
                 if (!folderExists) {

@@ -1,32 +1,34 @@
 package io.github.techsubodh.storage.saf
 
-import android.content.Context
 import android.content.Intent
-import android.text.Editable
-import android.text.TextWatcher
-import android.view.LayoutInflater
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
+import androidx.core.graphics.ColorUtils
+import com.google.android.material.color.MaterialColors
 import com.honey.product.R
-import io.github.techsubodh.ui.common.base.BaseDialog
-import io.github.techsubodh.ui.common.components.MpFields
+import io.github.techsubodh.ui.common.theme.ThemeRegistry
 import io.github.techsubodh.ui.common.util.AppFont
-import io.github.techsubodh.ui.common.util.DialogUtil
-import io.github.techsubodh.util.misc.AppExecutors
 
 /**
- * Dialogs for guiding non-root, non-ADB, non-Shizuku SAF access to
- * `Android/data` and `Android/obb`:
- * - API 30–33: one-tap request for `primary:Android/data` (or `obb`).
- * - API 34+: package selector/input dialog requesting `primary:Android/data/<package_name>`.
- * - Blocked fallback: explains when DocumentsUI blocks selection on updated Android builds.
+ * Clean, theme-aware custom Material dialog shown when Android system
+ * restrictions block reading or modifying a specific `Android/data/<pkg>` or
+ * `Android/obb/<pkg>` folder.
+ *
+ * Replaces the legacy package-picker popup completely (no EditText, no app list).
  */
 object AndroidDataSafDialog {
 
@@ -38,276 +40,316 @@ object AndroidDataSafDialog {
         fun onLaunch(intent: Intent, requestedDocId: String)
     }
 
+    /**
+     * Shows the polished custom "Access Restricted" dialog matching SB Manager's
+     * active dark or light theme.
+     *
+     * @param activity host activity
+     * @param folderPath tapped package folder path (used when optional `TRY SAF` is clicked)
+     * @param onShizuku invoked when the user taps `SHIZUKU`
+     * @param onTrySaf optional callback to launch `ACTION_OPEN_DOCUMENT_TREE` directly for [folderPath];
+     *                 shown only when non-null and DocumentsUI is not marked permanently blocked
+     * @param onClose optional callback invoked when the dialog is closed
+     */
     @JvmStatic
     @JvmOverloads
-    fun showAccessDialog(
+    fun showAccessRestrictedDialog(
         activity: AppCompatActivity?,
         folderPath: String?,
-        onRequestSaf: SafRequestCallback,
-        onFallbackShizuku: Runnable? = null,
-    ) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) return
-        val subdir = AndroidDataSafManager.androidSubdirForPath(folderPath)
-        val displayRoot = "Android/$subdir"
-        val prefillPkg = AndroidDataSafManager.extractPackageName(folderPath)
+        onShizuku: Runnable?,
+        onTrySaf: SafRequestCallback? = null,
+        onClose: Runnable? = null,
+    ): AlertDialog? {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return null
 
-        // If on API 34+ and no package was specified in the path, show the package picker dialog.
-        if (AndroidDataSafManager.isAndroid14OrAbove() && prefillPkg == null) {
-            showPackageSelectionDialog(activity, subdir, displayRoot, "", onRequestSaf, onFallbackShizuku)
-            return
-        }
+        val isDark = ThemeRegistry.isDarkTheme(activity)
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density + 0.5f).toInt()
+        fun dpf(v: Float): Float = v * density
 
-        val docId = if (AndroidDataSafManager.isAndroid14OrAbove() && prefillPkg != null) {
-            AndroidDataSafManager.documentIdForPackage(prefillPkg, subdir)
-                ?: "${AndroidDataSafManager.PRIMARY_PREFIX}$displayRoot"
-        } else {
-            AndroidDataSafManager.targetDocumentIdForPath(folderPath)
-        }
-        val titleTarget = if (AndroidDataSafManager.isAndroid14OrAbove() && prefillPkg != null) {
-            "$displayRoot/$prefillPkg"
-        } else {
-            displayRoot
-        }
-
-        val builder = BaseDialog.builder(activity)
-            .setTitle(activity.getString(R.string.saf_android_data_title, titleTarget))
-            .setMessage(activity.getString(R.string.saf_android_data_msg_api30))
-            .setPositiveButton(R.string.saf_android_data_grant) { _, _ ->
-                onRequestSaf.onLaunch(AndroidDataSafManager.createOpenDocumentTreeIntent(docId), docId)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-
-        if (onFallbackShizuku != null) {
-            builder.setNeutralButton(R.string.saf_android_data_use_shizuku) { _, _ ->
-                onFallbackShizuku.run()
-            }
-        }
-        applyChrome(DialogUtil.showHorizontal(builder))
-    }
-
-    @JvmStatic
-    @JvmOverloads
-    fun showPackageSelectionDialog(
-        activity: AppCompatActivity?,
-        subdir: String = "data",
-        displayRoot: String = "Android/$subdir",
-        initialPackage: String = "",
-        onRequestSaf: SafRequestCallback,
-        onFallbackShizuku: Runnable? = null,
-    ) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) return
-        val builder = BaseDialog.builder(activity)
-        val dialogCtx = builder.context
-        val density = dialogCtx.resources.displayMetrics.density
-        val padH = (20 * density).toInt()
-        val padV = (8 * density).toInt()
-
-        val container = LinearLayout(dialogCtx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padH, padV, padH, 0)
-        }
-
-        val messageView = TextView(dialogCtx).apply {
-            text = activity.getString(R.string.saf_android_data_msg_api34)
-            textSize = 13.5f
-            setPadding(0, 0, 0, (10 * density).toInt())
-            AppFont.applyTo(this)
-        }
-        container.addView(messageView)
-
-        val pkgField = MpFields.outlinedText(
-            dialogCtx,
-            activity.getString(R.string.saf_android_data_pkg_label),
-            activity.getString(R.string.saf_android_data_pkg_hint),
-            false,
+        val surfaceColor = resolveDialogSurfaceColor(activity, isDark)
+        val titleColor = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorOnSurface,
+            if (isDark) 0xFFEAECEF.toInt() else 0xFF1A1C1E.toInt(),
         )
-        val input = pkgField.editText
-        input?.setText(initialPackage)
-        input?.setSelection(initialPackage.length)
-        container.addView(pkgField)
-
-        val statusView = TextView(dialogCtx).apply {
-            text = activity.getString(R.string.saf_android_data_loading_apps)
-            textSize = 12f
-            setPadding(0, (8 * density).toInt(), 0, (4 * density).toInt())
-            AppFont.applyTo(this)
+        val mutedColor = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorOnSurfaceVariant,
+            if (isDark) 0xFFAAB2BC.toInt() else 0xFF5A616A.toInt(),
+        )
+        val accentColor = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorPrimary,
+            if (isDark) 0xFF8AB4F8.toInt() else 0xFF1A73E8.toInt(),
+        )
+        val badgeBgColor = if (isDark) {
+            ColorUtils.blendARGB(surfaceColor, Color.WHITE, 0.08f)
+        } else {
+            ColorUtils.blendARGB(surfaceColor, Color.BLACK, 0.06f)
         }
-        container.addView(statusView)
+        val strokeColor = if (isDark) 0x1AFFFFFF else 0x14000000
 
-        val progress = ProgressBar(dialogCtx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(24), dp(24), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpf(24f)
+                setColor(surfaceColor)
+                setStroke(maxOf(1, dp(1)), strokeColor)
+            }
         }
-        container.addView(progress)
 
-        val adapter = PackageOptionAdapter { selected ->
-            input?.setText(selected.packageName)
-            input?.setSelection(selected.packageName.length)
-            pkgField.error = null
+        // Title
+        val titleView = TextView(activity).apply {
+            text = activity.getString(R.string.saf_access_restricted_title)
+            setTextColor(titleColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.create(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
         }
+        AppFont.applyTo(titleView)
+        card.addView(
+            titleView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
-        val recycler = RecyclerView(dialogCtx).apply {
-            layoutManager = LinearLayoutManager(dialogCtx)
-            this.adapter = adapter
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (220 * density).toInt(),
+        // Subtle muted version badge
+        val releaseLabel = AndroidDataSafManager.formatAndroidVersionLabel(Build.VERSION.RELEASE)
+        val badgeView = TextView(activity).apply {
+            text = activity.getString(R.string.saf_access_restricted_badge, releaseLabel)
+            setTextColor(mutedColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpf(999f)
+                setColor(badgeBgColor)
+            }
+        }
+        AppFont.applyTo(badgeView)
+        card.addView(
+            badgeView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(16)
+            },
+        )
+
+        // Scrollable message body so compact screens never clip text or buttons.
+        val bodyText = buildStyledBody(activity)
+        val bodyView = TextView(activity).apply {
+            text = bodyText
+            setTextColor(ColorUtils.setAlphaComponent(titleColor, if (isDark) 220 else 230))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setLineSpacing(dpf(3f), 1.08f)
+        }
+        AppFont.applyTo(bodyView)
+        val scrollView = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(
+                bodyView,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
             )
-            visibility = View.GONE
         }
-        container.addView(recycler)
+        card.addView(
+            scrollView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            ).apply {
+                bottomMargin = dp(20)
+            },
+        )
 
-        builder.setTitle(activity.getString(R.string.saf_android_data_title, displayRoot))
-            .setView(container)
-            .setPositiveButton(R.string.saf_android_data_grant, null)
-            .setNegativeButton(android.R.string.cancel, null)
+        // Action row: optional subtle TRY SAF on the left, CLOSE + SHIZUKU on the right.
+        val canOfferSaf = onTrySaf != null &&
+            !AndroidDataSafManager.isSafBlockedByOs(activity) &&
+            AndroidDataSafManager.isDocumentsPickerAvailable(activity) &&
+            !folderPath.isNullOrBlank()
 
-        if (onFallbackShizuku != null) {
-            builder.setNeutralButton(R.string.saf_android_data_use_shizuku) { _, _ ->
-                onFallbackShizuku.run()
+        val buttonRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+
+        if (canOfferSaf) {
+            val trySafBtn = createActionTextView(
+                activity = activity,
+                label = activity.getString(R.string.saf_access_restricted_try_saf),
+                textColor = mutedColor,
+                bold = false,
+                dp = ::dp,
+                dpf = ::dpf,
+            )
+            trySafBtn.setOnClickListener {
+                dialogHolder[0]?.dismiss()
+                val docId = AndroidDataSafManager.targetPackageDocumentId(folderPath)
+                onTrySaf.onLaunch(AndroidDataSafManager.createOpenDocumentTreeIntent(docId), docId)
             }
+            buttonRow.addView(
+                trySafBtn,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         }
 
-        val dialog = DialogUtil.showHorizontal(builder)
-        applyChrome(dialog)
+        buttonRow.addView(
+            View(activity),
+            LinearLayout.LayoutParams(0, 0, 1f),
+        )
 
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-            val entered = input?.text?.toString()?.trim().orEmpty()
-            val docId = AndroidDataSafManager.documentIdForPackage(entered, subdir)
-            if (docId == null) {
-                pkgField.error = activity.getString(R.string.saf_android_data_pkg_invalid)
-                return@setOnClickListener
+        val closeBtn = createActionTextView(
+            activity = activity,
+            label = activity.getString(R.string.saf_access_restricted_close),
+            textColor = mutedColor,
+            bold = true,
+            dp = ::dp,
+            dpf = ::dpf,
+        )
+        closeBtn.setOnClickListener {
+            dialogHolder[0]?.dismiss()
+            onClose?.run()
+        }
+        buttonRow.addView(
+            closeBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = dp(8)
+            },
+        )
+
+        val shizukuBtn = createActionTextView(
+            activity = activity,
+            label = activity.getString(R.string.saf_access_restricted_shizuku),
+            textColor = accentColor,
+            bold = true,
+            dp = ::dp,
+            dpf = ::dpf,
+        )
+        shizukuBtn.setOnClickListener {
+            dialogHolder[0]?.dismiss()
+            onShizuku?.run()
+        }
+        buttonRow.addView(
+            shizukuBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        card.addView(
+            buttonRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val dialog = AlertDialog.Builder(activity)
+            .setView(card)
+            .setCancelable(true)
+            .create()
+        dialogHolder[0] = dialog
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
+        return dialog
+    }
+
+    private fun resolveDialogSurfaceColor(activity: AppCompatActivity, isDark: Boolean): Int {
+        val fallback = if (isDark) 0xFF1F2329.toInt() else 0xFFF7F9FC.toInt()
+        val resolved = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorSurfaceContainerHigh,
+            fallback,
+        )
+        return if (isDark) {
+            // Keep dark surfaces soft and low-glare rather than pure black.
+            if (ColorUtils.calculateLuminance(resolved) < 0.005) 0xFF1E2228.toInt() else resolved
+        } else {
+            resolved
+        }
+    }
+
+    private fun buildStyledBody(activity: AppCompatActivity): CharSequence {
+        val intro = activity.getString(R.string.saf_access_restricted_intro)
+        val unlockHeader = activity.getString(R.string.saf_access_restricted_unlock_header)
+        val shizukuTitle = activity.getString(R.string.saf_access_restricted_shizuku_title)
+        val shizukuDesc = activity.getString(R.string.saf_access_restricted_shizuku_desc)
+        val rootTitle = activity.getString(R.string.saf_access_restricted_root_title)
+        val rootDesc = activity.getString(R.string.saf_access_restricted_root_desc)
+
+        return SpannableStringBuilder().apply {
+            append(intro)
+            append("\n\n")
+            append(unlockHeader)
+            append("\n\n")
+            val sStart = length
+            append(shizukuTitle)
+            setSpan(StyleSpan(Typeface.BOLD), sStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("\n")
+            append(shizukuDesc)
+            append("\n\n")
+            val rStart = length
+            append(rootTitle)
+            setSpan(StyleSpan(Typeface.BOLD), rStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("\n")
+            append(rootDesc)
+        }
+    }
+
+    private fun createActionTextView(
+        activity: AppCompatActivity,
+        label: String,
+        textColor: Int,
+        bold: Boolean,
+        dp: (Int) -> Int,
+        dpf: (Float) -> Float,
+    ): TextView {
+        val outValue = TypedValue()
+        activity.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, outValue, true)
+        return TextView(activity).apply {
+            text = label
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            isAllCaps = true
+            letterSpacing = 0.04f
+            if (bold) {
+                typeface = Typeface.create(typeface, Typeface.BOLD)
             }
-            pkgField.error = null
-            dialog.dismiss()
-            onRequestSaf.onLaunch(AndroidDataSafManager.createOpenDocumentTreeIntent(docId), docId)
-        }
-
-        val allApps = mutableListOf<AndroidDataSafManager.AppPackageOption>()
-        var cancelled = false
-        dialog.setOnDismissListener { cancelled = true }
-
-        fun applyFilter(rawQuery: String) {
-            val query = rawQuery.trim()
-            val filtered = if (query.isEmpty()) {
-                allApps
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isClickable = true
+            isFocusable = true
+            if (outValue.resourceId != 0) {
+                setBackgroundResource(outValue.resourceId)
             } else {
-                allApps.filter {
-                    it.packageName.contains(query, ignoreCase = true) ||
-                        it.label.contains(query, ignoreCase = true)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpf(12f)
+                    setColor(Color.TRANSPARENT)
                 }
             }
-            adapter.submit(filtered)
-            if (filtered.isEmpty()) {
-                recycler.visibility = View.GONE
-                statusView.visibility = View.VISIBLE
-                statusView.text = activity.getString(R.string.saf_android_data_no_apps)
-            } else {
-                statusView.visibility = View.GONE
-                recycler.visibility = View.VISIBLE
-            }
-        }
-
-        input?.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                pkgField.error = null
-                if (allApps.isNotEmpty()) {
-                    applyFilter(s?.toString().orEmpty())
-                }
-            }
-        })
-
-        val appCtx: Context = activity.applicationContext
-        AppExecutors.io().execute {
-            val loaded = AndroidDataSafManager.loadInstalledPackages(appCtx)
-            AppExecutors.runOnUiIfAlive(activity) {
-                if (cancelled || !dialog.isShowing) return@runOnUiIfAlive
-                progress.visibility = View.GONE
-                allApps.clear()
-                allApps.addAll(loaded)
-                applyFilter(input?.text?.toString().orEmpty())
-            }
-        }
-    }
-
-    @JvmStatic
-    @JvmOverloads
-    fun showBlockedDialog(
-        activity: AppCompatActivity?,
-        attemptedDocId: String?,
-        wrongFolder: Boolean = false,
-        onRetry: Runnable? = null,
-        onUseShizuku: Runnable? = null,
-    ) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) return
-        val label = AndroidDataSafManager.displayPathForExternalDocId(attemptedDocId)
-            ?: attemptedDocId
-            ?: AndroidDataSafManager.ANDROID_DATA_REL
-        val messageRes = if (wrongFolder) {
-            R.string.saf_android_data_wrong_folder
-        } else {
-            R.string.saf_android_data_blocked_msg
-        }
-        val builder = BaseDialog.builder(activity)
-            .setTitle(R.string.saf_android_data_blocked_title)
-            .setMessage(activity.getString(messageRes, label))
-            .setNegativeButton(android.R.string.cancel, null)
-
-        if (onRetry != null) {
-            builder.setPositiveButton(R.string.saf_android_data_retry) { _, _ -> onRetry.run() }
-        } else {
-            builder.setPositiveButton(android.R.string.ok, null)
-        }
-        if (onUseShizuku != null) {
-            builder.setNeutralButton(R.string.saf_android_data_use_shizuku) { _, _ -> onUseShizuku.run() }
-        }
-        applyChrome(DialogUtil.showHorizontal(builder))
-    }
-
-    private fun applyChrome(dialog: AlertDialog?) {
-        if (dialog == null) return
-        AppFont.applyTo(dialog.findViewById(androidx.appcompat.R.id.alertTitle))
-        AppFont.applyTo(dialog.findViewById(android.R.id.message))
-        AppFont.applyTo(dialog.getButton(AlertDialog.BUTTON_POSITIVE))
-        AppFont.applyTo(dialog.getButton(AlertDialog.BUTTON_NEGATIVE))
-        AppFont.applyTo(dialog.getButton(AlertDialog.BUTTON_NEUTRAL))
-    }
-
-    private class PackageOptionAdapter(
-        private val onClick: (AndroidDataSafManager.AppPackageOption) -> Unit,
-    ) : RecyclerView.Adapter<PackageOptionAdapter.Holder>() {
-
-        private val items = mutableListOf<AndroidDataSafManager.AppPackageOption>()
-
-        fun submit(next: List<AndroidDataSafManager.AppPackageOption>) {
-            items.clear()
-            items.addAll(next)
-            notifyDataSetChanged()
-        }
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val view = LayoutInflater.from(parent.context)
-                .inflate(android.R.layout.simple_list_item_2, parent, false)
-            val tv = android.util.TypedValue()
-            if (parent.context.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
-                view.setBackgroundResource(tv.resourceId)
-            }
-            return Holder(view)
-        }
-
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val item = items[position]
-            holder.title.text = item.label
-            holder.subtitle.text = item.packageName
-            holder.itemView.setOnClickListener { onClick(item) }
-        }
-
-        override fun getItemCount(): Int = items.size
-
-        class Holder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-            val title: TextView = itemView.findViewById(android.R.id.text1)
-            val subtitle: TextView = itemView.findViewById(android.R.id.text2)
+            AppFont.applyTo(this)
         }
     }
 }
