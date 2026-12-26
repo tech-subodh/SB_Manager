@@ -1627,6 +1627,7 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        io.github.techsubodh.splash.SbSplashHelper.install(this);
         upgradeThemePrefsIfNeeded();
         super.onCreate(savedInstanceState);
         theme = ThemeRegistry.currentStyleRes(this);
@@ -1667,6 +1668,7 @@ public class MainActivity extends BaseActivity implements PaneNavigationControll
         setContentView(R.layout.activity_main);
         prepareLaunchFileListFade(savedInstanceState == null);
         setupSystemBars();
+        io.github.techsubodh.splash.SbSplashHelper.attachOverlayIfColdStart(this, savedInstanceState);
         paneHighlight.attach();
         io.github.techsubodh.mcp.McpAutoStart.startIfEnabled(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) mediaProjectionManager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);

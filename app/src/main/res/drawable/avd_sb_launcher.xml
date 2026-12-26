@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:drawable="@drawable/ic_sb_vector">
+
+    <!-- 1. Cyan Orbital Arc Sweep & Fade -->
+    <target android:name="orbit_ring">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:propertyName="trimPathEnd"
+                    android:valueFrom="0"
+                    android:valueTo="1"
+                    android:duration="760"
+                    android:interpolator="@android:interpolator/fast_out_slow_in" />
+                <objectAnimator
+                    android:propertyName="strokeAlpha"
+                    android:startOffset="760"
+                    android:valueFrom="0.9"
+                    android:valueTo="0"
+                    android:duration="220"
+                    android:interpolator="@android:interpolator/decelerate_cubic" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 2. Brand Squircle Pop In -->
+    <target android:name="safe_root">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:propertyName="scaleX"
+                    android:valueFrom="0.18"
+                    android:valueTo="0.60"
+                    android:duration="620"
+                    android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                    android:propertyName="scaleY"
+                    android:valueFrom="0.18"
+                    android:valueTo="0.60"
+                    android:duration="620"
+                    android:interpolator="@android:interpolator/overshoot" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 3. Folder Spring Rise -->
+    <target android:name="folder_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:propertyName="translateY"
+                    android:startOffset="210"
+                    android:valueFrom="22"
+                    android:valueTo="0"
+                    android:duration="620"
+                    android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                    android:propertyName="scaleX"
+                    android:startOffset="210"
+                    android:valueFrom="0.78"
+                    android:valueTo="1"
+                    android:duration="620"
+                    android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                    android:propertyName="scaleY"
+                    android:startOffset="210"
+                    android:valueFrom="0.86"
+                    android:valueTo="1"
+                    android:duration="620"
+                    android:interpolator="@android:interpolator/overshoot" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 4. Gray & Coral Cards Fan Out -->
+    <target android:name="gray_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:propertyName="translateY"
+                android:startOffset="420"
+                android:valueFrom="26"
+                android:valueTo="0"
+                android:duration="580"
+                android:interpolator="@android:interpolator/overshoot" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="coral_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:propertyName="translateY"
+                    android:startOffset="520"
+                    android:valueFrom="20"
+                    android:valueTo="0"
+                    android:duration="580"
+                    android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                    android:propertyName="rotation"
+                    android:startOffset="520"
+                    android:valueFrom="1"
+                    android:valueTo="25"
+                    android:duration="580"
+                    android:interpolator="@android:interpolator/overshoot" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 5. Bug Peek Bounce -->
+    <target android:name="bug_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:propertyName="translateY"
+                    android:startOffset="620"
+                    android:valueFrom="24"
+                    android:valueTo="0"
+                    android:duration="520"
+                    android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                    android:propertyName="scaleX"
+                    android:startOffset="620"
+                    android:valueFrom="0.7"
+                    android:valueTo="1"
+                    android:duration="520"
+                    android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                    android:propertyName="scaleY"
+                    android:startOffset="620"
+                    android:valueFrom="0.7"
+                    android:valueTo="1"
+                    android:duration="520"
+                    android:interpolator="@android:interpolator/overshoot" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 6. Razor-Sharp 'S' & 'B' Draw -->
+    <target android:name="letter_s">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:propertyName="trimPathEnd"
+                android:startOffset="660"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:duration="520"
+                android:interpolator="@android:interpolator/fast_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter_b">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:propertyName="trimPathEnd"
+                android:startOffset="730"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:duration="520"
+                android:interpolator="@android:interpolator/fast_out_slow_in" />
+        </aapt:attr>
+    </target>
+</animated-vector>

@@ -316,6 +316,7 @@ dependencies {
     implementation project(':zero-symbol-input-view-v2')
     implementation 'androidx.exifinterface:exifinterface:1.4.2'
     implementation 'androidx.startup:startup-runtime:1.2.0'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
     implementation 'androidx.media:media:1.8.0'
     // NIO variant: commons-compress's 7z reader touches java.nio.file (LinkOption
     // et al.) in static initializers, which is missing below API 26 otherwise.
