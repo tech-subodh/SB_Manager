@@ -12,6 +12,10 @@ class LaunchConfigRepositoryTest {
 
     @Test
     fun parsesSyncedLaunchConfigJsonFiles() {
+        assertEquals(
+            "https://gen-lang-client-0974920371.web.app/launch-config.json",
+            LaunchConfigRepository.REMOTE_LAUNCH_CONFIG_URL,
+        )
         val dataFile = File("data/launch-config.json")
         val assetFile = File("app/src/main/assets/launch-config.json")
         assertTrue("data/launch-config.json must exist", dataFile.exists())
@@ -23,13 +27,20 @@ class LaunchConfigRepositoryTest {
         val cfg = LaunchConfigRepository.parseSafe(dataRaw)
         assertNotNull(cfg)
         cfg!!
+        assertEquals("1.0.0", cfg.version)
+        assertEquals("2026-12-26T09:00:00.000Z", cfg.updatedAt)
         assertEquals("cinema-iris", cfg.activePresetId)
         assertEquals("cyan-iris", cfg.activeThemeId)
         assertEquals("SB Manager", cfg.appTitle)
         assertEquals("Smart Files & APK Tools", cfg.subtitle)
+        assertEquals("squircle", cfg.mask)
+        assertTrue(cfg.showBackground)
+        assertTrue(cfg.showExitTransition)
         assertEquals("#121820", cfg.splashStartBg)
         assertEquals("#01E0EE", cfg.splashFloodBg)
+        assertEquals("#0D171E", cfg.splashFinalBg)
         assertEquals("#F8FAFC", cfg.textPrimary)
+        assertEquals("#7DD3FC", cfg.textMuted)
         assertEquals("#01E0EE", cfg.accentRing)
         assertFalse(cfg.statusBarDark)
         assertEquals(1250L, cfg.durationMs)
@@ -39,10 +50,106 @@ class LaunchConfigRepositoryTest {
         assertTrue(cfg.irisEnabled)
         assertTrue(cfg.blinkEnabled)
         assertTrue(cfg.wordmarkEnabled)
+        assertTrue(cfg.shadowEnabled)
         assertTrue(cfg.exitEnabled)
         assertEquals("#01e0ee", cfg.colors.background)
         assertEquals("#ff8a65", cfg.colors.coralCard)
         assertEquals("#5b85fa", cfg.colors.bug)
+        assertEquals(3, cfg.themes.size)
+        assertEquals(6, cfg.presets.size)
+    }
+
+    @Test
+    fun parsesLiveFirebaseHostingSchema() {
+        val liveSample = """
+            {
+              "version": "1.0.0",
+              "updatedAt": "2026-12-25T18:40:00.000Z",
+              "appTitle": "SB Studio",
+              "subtitle": "Smart Files & Debug",
+              "activePresetId": "cinema-iris",
+              "activeThemeId": "obsidian-pro",
+              "mask": "squircle",
+              "showBackground": true,
+              "showExitTransition": true,
+              "colors": {
+                "background": "#01e0ee",
+                "folder": "#474747",
+                "grayCard": "#d4d4d4",
+                "coralCard": "#ff8a65",
+                "bug": "#5b85fa",
+                "ink": "#ffffff"
+              },
+              "themes": [
+                {
+                  "id": "obsidian-pro",
+                  "name": "Obsidian Pro",
+                  "splashStartBg": "#0A0E14",
+                  "splashFloodBg": "#0B1A26",
+                  "splashFinalBg": "#0D1117",
+                  "textPrimary": "#F8FAFC",
+                  "textMuted": "#94A3B8",
+                  "accentRing": "#01E0EE",
+                  "statusBarDark": false,
+                  "appHeaderBg": "#161B22",
+                  "appCanvasBg": "#0D1117",
+                  "appCardBg": "#161B22",
+                  "appCardBorder": "#262C36",
+                  "appText": "#F0F6FC",
+                  "appSubtext": "#8B949E"
+                }
+              ],
+              "presets": [
+                {
+                  "id": "cinema-iris",
+                  "enabled": true,
+                  "name": "Signature Iris Launch",
+                  "tag": "Best Pick",
+                  "durationMs": 2100,
+                  "recommendedTheme": "cyan-iris",
+                  "params": {
+                    "overshoot": 1.45,
+                    "sheenEnabled": true,
+                    "orbitArcEnabled": true,
+                    "irisEnabled": true,
+                    "blinkEnabled": true,
+                    "wordmarkEnabled": true,
+                    "shadowEnabled": true,
+                    "exitEnabled": true,
+                    "loop": true,
+                    "speed": 1
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val cfg = LaunchConfigRepository.parseSafe(liveSample)
+        assertNotNull(cfg)
+        cfg!!
+        assertEquals("1.0.0", cfg.version)
+        assertEquals("2026-12-25T18:40:00.000Z", cfg.updatedAt)
+        assertEquals("SB Studio", cfg.appTitle)
+        assertEquals("Smart Files & Debug", cfg.subtitle)
+        assertEquals("cinema-iris", cfg.activePresetId)
+        assertEquals("obsidian-pro", cfg.activeThemeId)
+        assertEquals("squircle", cfg.mask)
+        assertTrue(cfg.showBackground)
+        assertTrue(cfg.showExitTransition)
+        assertEquals("#0A0E14", cfg.splashStartBg)
+        assertEquals("#0B1A26", cfg.splashFloodBg)
+        assertEquals("#0D1117", cfg.splashFinalBg)
+        assertEquals("#94A3B8", cfg.textMuted)
+        assertEquals(2100L, cfg.durationMs)
+        assertEquals(1, cfg.themes.size)
+        assertEquals("Obsidian Pro", cfg.themes[0].name)
+        assertEquals("#161B22", cfg.themes[0].appHeaderBg)
+        assertEquals("#262C36", cfg.themes[0].appCardBorder)
+        assertEquals(1, cfg.presets.size)
+        assertEquals("Best Pick", cfg.presets[0].tag)
+        assertTrue(cfg.presets[0].enabled)
+        assertTrue(cfg.presets[0].params.loop)
+        assertEquals(1f, cfg.presets[0].params.speed, 0.001f)
     }
 
     @Test

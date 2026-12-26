@@ -37,7 +37,7 @@ object SbSplashHelper {
     /**
      * Attaches [SbLaunchOverlayView] on cold start (`savedInstanceState == null`, once per
      * process) reading cached/asset JSON synchronously (0ms block), and triggers a silent
-     * background refresh from GitHub HTTPS raw config for the next launch.
+     * background refresh from the remote HTTPS config for the next launch.
      */
     @JvmStatic
     @JvmOverloads
